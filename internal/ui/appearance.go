@@ -146,20 +146,22 @@ type headerLayout struct {
 }
 
 const (
-	headerGap      = 8
-	minStatusWidth = 100
-	statusDotSize  = 9
+	headerGap       = 8
+	minStatusWidth  = 100
+	statusDotSize   = 8
+	statusHaloSize  = 16
+	statusRuleWidth = 1
 )
 
 func (h headerLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
 	brand, nav := objects[0].MinSize(), objects[1].MinSize()
-	return fyne.NewSize(brand.Width+nav.Width+statusDotSize+theme.Padding()+2*headerGap, max(brand.Height, nav.Height, h.status.MinSize().Height))
+	return fyne.NewSize(brand.Width+nav.Width+statusHaloSize+theme.Padding()+3*headerGap, max(brand.Height, nav.Height, h.status.MinSize().Height))
 }
 
 func (h headerLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	brand, nav := objects[0].MinSize(), objects[1].MinSize()
 	reserved := min(minStatusWidth, size.Width-brand.Width-nav.Width-2*headerGap)
-	reserved = max(statusDotSize+theme.Padding(), reserved)
+	reserved = max(statusHaloSize+theme.Padding(), reserved)
 	brand.Width = max(brand.Width, min(h.brandWidth, size.Width-nav.Width-reserved-2*headerGap))
 	// Keep the tabs centered unless the window needs their space for the brand or status.
 	navX := min(max((size.Width-nav.Width)/2, brand.Width+headerGap), size.Width-nav.Width-reserved-headerGap)
@@ -167,7 +169,8 @@ func (h headerLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	pad := theme.InnerPadding()
 	textWidth := fyne.MeasureText(h.status.Text, theme.TextSize(), h.status.TextStyle).Width
 	// Fyne rounds down the ellipsis width limit. Give full strings a whole-pixel slot.
-	textWidth = max(0, min(float32(math.Ceil(float64(textWidth))), size.Width-navX-nav.Width-headerGap-statusDotSize-gap))
+	maxText := size.Width - navX - nav.Width - headerGap - statusHaloSize - gap - statusRuleWidth - 10
+	textWidth = max(0, min(float32(math.Ceil(float64(textWidth))), maxText))
 	textLeft := size.Width - textWidth
 
 	place := func(obj fyne.CanvasObject, bounds fyne.Size, x float32) {
@@ -176,8 +179,20 @@ func (h headerLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	}
 	place(objects[0], brand, 0)
 	place(objects[1], nav, navX)
-	// Match the visible glyphs' center rather than the label's padded box.
-	objects[2].Resize(fyne.NewSquareSize(statusDotSize))
-	objects[2].Move(fyne.NewPos(textLeft-gap-statusDotSize, (size.Height-statusDotSize)/2+2))
+
+	// Beacon halo + solid core + subtle vertical divider.
+	haloLeft := textLeft - gap - statusHaloSize
+	centerY := size.Height/2 + 1
+	objects[2].Resize(fyne.NewSize(statusRuleWidth, 22))
+	objects[2].Move(fyne.NewPos(haloLeft-10, (size.Height-22)/2))
+	if haloLeft-10 <= navX+nav.Width+headerGap {
+		objects[2].Hide()
+	} else {
+		objects[2].Show()
+	}
+	objects[3].Resize(fyne.NewSquareSize(statusHaloSize))
+	objects[3].Move(fyne.NewPos(haloLeft, centerY-statusHaloSize/2))
+	objects[4].Resize(fyne.NewSquareSize(statusDotSize))
+	objects[4].Move(fyne.NewPos(haloLeft+(statusHaloSize-statusDotSize)/2, centerY-statusDotSize/2))
 	place(h.status, fyne.NewSize(textWidth+2*pad, h.status.MinSize().Height), textLeft-pad)
 }

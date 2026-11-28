@@ -67,11 +67,16 @@ func newUpdateFilePane(w fyne.Window, tr translate, card func(fyne.CanvasObject)
 	p.list = widget.NewList(
 		func() int { return len(p.rows) },
 		func() fyne.CanvasObject {
+			bar := canvas.NewRectangle(hexColor(colorMuted))
+			bar.SetMinSize(fyne.NewSize(3, 20))
+			bar.CornerRadius = 1.5
 			path := widget.NewRichTextWithText(" ")
 			path.Truncation = fyne.TextTruncateEllipsis
 			state := canvas.NewText(" ", hexColor(colorMuted))
-			state.TextSize = 14
-			row := container.NewBorder(nil, nil, nil, container.NewCenter(state), path)
+			state.TextSize = 13
+			state.TextStyle.Bold = true
+			left := container.New(layout.NewCustomPaddedLayout(4, 4, 2, 4), bar)
+			row := container.NewBorder(nil, nil, left, container.NewCenter(state), path)
 			return container.New(rowInset, row)
 		},
 		func(id widget.ListItemID, item fyne.CanvasObject) {
@@ -82,8 +87,12 @@ func newUpdateFilePane(w fyne.Window, tr translate, card func(fyne.CanvasObject)
 			style := fileStates[change.state]
 			row := item.(*fyne.Container).Objects[0].(*fyne.Container)
 			span := row.Objects[0].(*widget.RichText).Segments[0].(*widget.TextSegment)
-			span.Text, span.Style.ColorName = change.path, style.color
-			state := row.Objects[1].(*fyne.Container).Objects[0].(*canvas.Text)
+			span.Text = change.path
+			span.Style.ColorName = theme.ColorNameForeground
+			span.Style.TextStyle.Monospace = true
+			bar := row.Objects[1].(*fyne.Container).Objects[0].(*canvas.Rectangle)
+			bar.FillColor = frostColors[style.color]
+			state := row.Objects[2].(*fyne.Container).Objects[0].(*canvas.Text)
 			state.Text, state.Color = tr(style.label), frostColors[style.color]
 			row.Refresh()
 		},

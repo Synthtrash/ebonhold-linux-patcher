@@ -45,7 +45,8 @@ func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manage
 	updateBeforePlay := widget.NewCheck(tr("Check for updates before Play"), nil)
 	updateBeforePlay.SetChecked(game.UpdateBeforePlay)
 	editCVars := widget.NewButton(tr("Game CVars…"), func() { showGameCVars(w, tr, profileName, applyCVars) })
-	launch := container.NewVBox(container.NewBorder(nil, nil, nil, editCVars, updateBeforePlay))
+	startupPanel := settingsSectionPanel(tr("STARTUP"), container.NewBorder(nil, nil, nil, editCVars, updateBeforePlay))
+	launch := container.New(layout.NewCustomPaddedVBoxLayout(10), startupPanel)
 	flags := widget.NewMultiLineEntry()
 	if strings.HasPrefix(manager, "bottles-") {
 		flags.SetMinRowsVisible(2)
@@ -53,13 +54,13 @@ func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manage
 		flags.SetPlaceHolder("-windowed")
 		hint := widget.NewLabel(tr("Optional. Enter one argument per line, without quotes."))
 		hint.Wrapping = fyne.TextWrapWord
-		launch.Add(widget.NewLabel(tr("Bottles game arguments")))
-		launch.Add(flags)
-		launch.Add(hint)
+		hint.Importance = widget.LowImportance
+		launch.Add(settingsSectionPanel(strings.ToUpper(tr("Bottles game arguments")), container.NewVBox(flags, flushText(hint))))
 	} else if manager == "steam" || manager == "lutris" {
 		note := widget.NewLabel(tr("Set extra game arguments in %s.", map[string]string{"steam": "Steam", "lutris": "Lutris"}[manager]))
 		note.Wrapping = fyne.TextWrapWord
-		launch.Add(note)
+		note.Importance = widget.LowImportance
+		launch.Add(flushText(note))
 	}
 	addShortcut := widget.NewButton(tr("Add to Applications"), func() {
 		if err := addToApplications(); err != nil {
@@ -70,14 +71,22 @@ func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manage
 	})
 	versionLabel := widget.NewLabel(tr("Launcher version: %s", launcher.BuildVersion()))
 	versionLabel.Importance = widget.LowImportance
-	launch.Add(widget.NewSeparator())
-	launch.Add(container.NewBorder(nil, nil, addShortcut, container.NewCenter(versionLabel)))
-	gameOptions := container.NewVBox(
-		container.New(layout.NewFormLayout(), widget.NewLabel(tr("Game language")), gameLanguage),
-		manageHD,
-		container.NewHBox(hdCharacters, hdCreatures),
-		gameNotice,
-		installationGuideLink(tr),
+	launch.Add(settingsSectionPanel(tr("DESKTOP"), container.NewBorder(nil, nil, addShortcut, container.NewCenter(versionLabel))))
+
+	localePanel := settingsSectionPanel(tr("CLIENT LOCALE"), container.New(layout.NewFormLayout(), widget.NewLabel(tr("Game language")), gameLanguage))
+	hdGuide := canvas.NewRectangle(hexColor(colorBorder))
+	hdGuide.SetMinSize(fyne.NewSize(2, 16))
+	hdGuide.CornerRadius = 1
+	hdChildren := container.New(layout.NewCustomPaddedLayout(0, 0, 6, 0),
+		container.NewBorder(nil, nil, container.New(layout.NewCustomPaddedLayout(4, 4, 0, 8), hdGuide), nil,
+			container.NewVBox(hdCharacters, hdCreatures)))
+	hdPanel := settingsSectionPanel(tr("HD GRAPHICS"), container.NewVBox(manageHD, hdChildren))
+	gameNotice.Importance = widget.LowImportance
+	gameOptions := container.New(layout.NewCustomPaddedVBoxLayout(10),
+		localePanel,
+		hdPanel,
+		flushText(gameNotice),
+		container.NewHBox(installationGuideLink(tr)),
 	)
 	pages := [...]fyne.CanvasObject{launch, gameOptions}
 	page := container.NewStack(pages[0])
@@ -127,8 +136,21 @@ func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manage
 		save(game, language)
 	}, w)
 	size := w.Canvas().Size()
-	d.Resize(fyne.NewSize(min(550, size.Width-32), min(424, size.Height-24)))
+	d.Resize(fyne.NewSize(min(550, size.Width-32), min(456, size.Height-24)))
 	d.Show()
+}
+
+func settingsSectionPanel(title string, body fyne.CanvasObject) fyne.CanvasObject {
+	bg := canvas.NewRectangle(hexColor(colorRail))
+	bg.StrokeColor = hexColor(colorBorder)
+	bg.StrokeWidth = 1
+	bg.CornerRadius = 8
+	eyebrow := canvas.NewText(title, hexColor(colorBlue))
+	eyebrow.TextSize = 11
+	eyebrow.TextStyle.Bold = true
+	return container.NewStack(bg, container.New(layout.NewCustomPaddedLayout(10, 10, 12, 12),
+		container.New(layout.NewCustomPaddedVBoxLayout(6), eyebrow, body),
+	))
 }
 
 func showGameCVars(w fyne.Window, tr translate, profileName string, applyCVars func(string) (bool, error)) {

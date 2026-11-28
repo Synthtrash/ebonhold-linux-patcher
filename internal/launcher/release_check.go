@@ -11,24 +11,39 @@ import (
 )
 
 const (
-	latestReleaseURL = "https://api.github.com/repos/synthtrash/ebonhold-linux-patcher/releases/latest"
-	releasesBaseURL  = "https://github.com/synthtrash/ebonhold-linux-patcher/releases/"
-	maxReleaseBytes  = 256 << 10
+	latestReleaseURL   = "https://api.github.com/repos/synthtrash/ebonhold-linux-patcher/releases/latest"
+	releasesBaseURL    = "https://github.com/synthtrash/ebonhold-linux-patcher/releases/"
+	releaseDownloadPfx = "https://github.com/synthtrash/ebonhold-linux-patcher/releases/download/"
+	maxReleaseBytes    = 256 << 10
+	maxReleaseNotes    = 2048
 )
 
-// ReleaseInfo describes a newer published launcher version.
+// ReleaseInfo describes a newer published launcher version and its matching archive.
 type ReleaseInfo struct {
-	Version string
-	URL     string
+	Version   string
+	URL       string
+	Notes     string
+	AssetName string
+	AssetURL  string
+	SHA256URL string
+	SigURL    string
+}
+
+// ExpectedReleaseAssetName returns the GitHub release archive name for this display backend.
+func ExpectedReleaseAssetName(wayland bool) string {
+	if wayland {
+		return "ebonhold-launcher-linux-amd64-wayland.tar.gz"
+	}
+	return "ebonhold-launcher-linux-amd64.tar.gz"
 }
 
 // CheckLatestRelease checks GitHub Releases for a newer stable launcher build.
 // Dev and commit-stamped builds return false without making a network request.
-func CheckLatestRelease(ctx context.Context, currentVersion string) (ReleaseInfo, bool) {
-	return checkLatestRelease(ctx, &http.Client{}, latestReleaseURL, currentVersion)
+func CheckLatestRelease(ctx context.Context, currentVersion string, wayland bool) (ReleaseInfo, bool) {
+	return checkLatestRelease(ctx, releaseHTTPClient(&http.Client{}, ""), latestReleaseURL, currentVersion, wayland)
 }
 
-func checkLatestRelease(ctx context.Context, client *http.Client, endpoint, currentVersion string) (ReleaseInfo, bool) {
+func checkLatestRelease(ctx context.Context, client *http.Client, endpoint, currentVersion string, wayland bool) (ReleaseInfo, bool) {
 	if _, _, ok := parseSemver(currentVersion); !ok {
 		return ReleaseInfo{}, false
 	}
@@ -58,8 +73,13 @@ func checkLatestRelease(ctx context.Context, client *http.Client, endpoint, curr
 	var payload struct {
 		TagName    string `json:"tag_name"`
 		HTMLURL    string `json:"html_url"`
+		Body       string `json:"body"`
 		Draft      bool   `json:"draft"`
 		Prerelease bool   `json:"prerelease"`
+		Assets     []struct {
+			Name               string `json:"name"`
+			BrowserDownloadURL string `json:"browser_download_url"`
+		} `json:"assets"`
 	}
 	if json.Unmarshal(data, &payload) != nil || payload.Draft || payload.Prerelease {
 		return ReleaseInfo{}, false
@@ -72,7 +92,40 @@ func checkLatestRelease(ctx context.Context, client *http.Client, endpoint, curr
 	if requireHTTPS(releaseURL) != nil || !strings.HasPrefix(releaseURL, releasesBaseURL) {
 		releaseURL = releasesBaseURL + "latest"
 	}
-	return ReleaseInfo{Version: tag, URL: releaseURL}, true
+	notes := strings.TrimSpace(payload.Body)
+	if len(notes) > maxReleaseNotes {
+		notes = strings.TrimSpace(notes[:maxReleaseNotes]) + "…"
+	}
+	wantAsset := ExpectedReleaseAssetName(wayland)
+	wantSHA := wantAsset + ".sha256"
+	wantSig := wantAsset + ".sig"
+	var assetURL, shaURL, sigURL string
+	for _, asset := range payload.Assets {
+		dl := strings.TrimSpace(asset.BrowserDownloadURL)
+		if requireHTTPS(dl) != nil || !strings.HasPrefix(dl, releaseDownloadPfx) {
+			continue
+		}
+		switch asset.Name {
+		case wantAsset:
+			assetURL = dl
+		case wantSHA:
+			shaURL = dl
+		case wantSig:
+			sigURL = dl
+		}
+	}
+	info := ReleaseInfo{
+		Version: tag,
+		URL:     releaseURL,
+		Notes:   notes,
+	}
+	if assetURL != "" && shaURL != "" && sigURL != "" {
+		info.AssetName = wantAsset
+		info.AssetURL = assetURL
+		info.SHA256URL = shaURL
+		info.SigURL = sigURL
+	}
+	return info, true
 }
 
 func isNewerRelease(current, latest string) bool {

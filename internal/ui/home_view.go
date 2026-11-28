@@ -3,6 +3,8 @@ package ui
 import (
 	"context"
 	"errors"
+	"image/color"
+	"os/exec"
 	"strings"
 
 	"fyne.io/fyne/v2"
@@ -75,20 +77,28 @@ func (u *launcherUI) buildHomeView(newsPreview fyne.CanvasObject) *container.Scr
 	u.launchSetupButton.Importance = widget.LowImportance
 	u.launchSetupButton.IconPlacement = widget.ButtonIconTrailingText
 
-	u.homeGame = widget.NewSelect(u.gameChoices, func(profile string) {
-		if u.game.Selected != profile {
-			u.game.SetSelected(profile)
+	u.homeProdBtn = widget.NewButton(u.gameChoices[0], func() {
+		if !u.gameActionBusy() && u.game.Selected != u.gameChoices[0] {
+			u.game.SetSelected(u.gameChoices[0])
 		}
 	})
-	u.homeGame.SetSelected(u.game.Selected)
+	u.homePTRBtn = widget.NewButton(u.gameChoices[1], func() {
+		if !u.gameActionBusy() && u.game.Selected != u.gameChoices[1] {
+			u.game.SetSelected(u.gameChoices[1])
+		}
+	})
+	u.syncHomeProfileButtons()
+	segBG := canvas.NewRectangle(color.NRGBA{R: 7, G: 15, B: 26, A: 225})
+	segBG.StrokeColor = hexColor(colorBorder)
+	segBG.StrokeWidth = 1
+	segBG.CornerRadius = 8
+	profileBar := container.NewStack(segBG, container.New(layout.NewCustomPaddedLayout(3, 3, 3, 3),
+		container.NewGridWithColumns(2, u.homeProdBtn, u.homePTRBtn),
+	))
 
-	profileTitle := canvas.NewText(u.tr("GAME PROFILE"), hexColor(colorBlue))
-	profileTitle.TextSize = 12
-	profileTitle.TextStyle = fyne.TextStyle{Bold: true}
 	u.profileHint = widget.NewLabel(u.profileHintText(u.selectedGame()))
 	u.profileHint.Wrapping = fyne.TextWrapWord
 	u.profileHint.Importance = widget.LowImportance
-	profileSelect := container.NewGridWrap(fyne.NewSize(232, u.homeGame.MinSize().Height), u.homeGame)
 
 	u.signOutButton = widget.NewButton(u.tr("Sign out…"), u.onSignOutTapped)
 	u.signOutButton.Importance = widget.LowImportance
@@ -97,12 +107,11 @@ func (u *launcherUI) buildHomeView(newsPreview fyne.CanvasObject) *container.Scr
 
 	u.fileActions = container.NewGridWithColumns(2, u.updateBtn, u.verifyBtn)
 	homeActions := container.NewBorder(nil, nil, nil, u.settingsButton, u.fileActions)
-	profileRow := container.NewBorder(nil, nil, container.NewCenter(profileTitle), profileSelect, nil)
 	u.launchRow = container.NewBorder(nil, nil, nil, container.NewCenter(u.launchSetupButton),
 		container.NewVBox(layout.NewSpacer(), flushText(u.launchSummary), layout.NewSpacer()))
 
-	primaryCard := uiCard(container.NewVBox(
-		profileRow,
+	primaryCard := uiGlassCard(container.NewVBox(
+		profileBar,
 		flushText(u.profileHint),
 		widget.NewSeparator(),
 		u.updateState,
@@ -120,12 +129,40 @@ func (u *launcherUI) buildHomeView(newsPreview fyne.CanvasObject) *container.Scr
 	u.homeAddonStatus.Truncation = fyne.TextTruncateEllipsis
 	u.homeAddonStatus.Importance = widget.LowImportance
 	addonRow := container.NewBorder(nil, nil, container.NewCenter(headingText(u.tr("Add-ons"), 16)), addonManageButton)
-	supportCard := uiCard(container.NewVBox(addonRow, flushText(u.homeAddonStatus), widget.NewSeparator(), container.NewHBox(u.newTroubleshootButton())))
+	u.openFolderButton = widget.NewButton(u.tr("Open game folder"), func() {
+		rootPath, err := u.clientRoot()
+		if err != nil {
+			u.showErr(u.tr("Choose a client folder"), err)
+			return
+		}
+		if err := exec.Command("xdg-open", rootPath).Start(); err != nil {
+			u.showErr(u.tr("Could not open game folder"), err)
+		}
+	})
+	u.openFolderButton.Importance = widget.LowImportance
+	supportFooter := container.NewBorder(nil, nil, u.newTroubleshootButton(), u.openFolderButton)
+	supportCard := uiGlassCard(container.NewVBox(addonRow, flushText(u.homeAddonStatus), widget.NewSeparator(), supportFooter))
 
 	homeCards := container.New(layout.NewCustomPaddedVBoxLayout(8), primaryCard, layout.NewSpacer(), supportCard)
 	u.homeScroll = container.NewVScroll(nil)
-	u.homeScroll.Content = container.New(homeLayout{viewport: u.homeScroll}, uiCard(newsPreview), homeCards)
+	u.homeScroll.Content = container.New(homeLayout{viewport: u.homeScroll}, uiGlassCard(newsPreview), homeCards)
 	return u.homeScroll
+}
+
+func (u *launcherUI) syncHomeProfileButtons() {
+	if u.homeProdBtn == nil || u.homePTRBtn == nil {
+		return
+	}
+	isPTR := u.selectedGame() == "roguelike"
+	if isPTR {
+		u.homeProdBtn.Importance = widget.LowImportance
+		u.homePTRBtn.Importance = widget.MediumImportance
+	} else {
+		u.homeProdBtn.Importance = widget.MediumImportance
+		u.homePTRBtn.Importance = widget.LowImportance
+	}
+	u.homeProdBtn.Refresh()
+	u.homePTRBtn.Refresh()
 }
 
 func (u *launcherUI) onSignInTapped() {

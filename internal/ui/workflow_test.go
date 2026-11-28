@@ -271,13 +271,7 @@ func TestManualPTRSetupPointsToInstall(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ptr, ".updaterToken"), []byte(api.token), 0600); err != nil {
 		t.Fatal(err)
 	}
-	profiles, ok := findControl(w.Content(), func(s *widget.Select) bool {
-		return slices.Contains(s.Options, "Public test realm (PTR)")
-	})
-	if !ok {
-		t.Fatal("game profiles are unavailable")
-	}
-	profiles.SetSelected("Public test realm (PTR)")
+	tapButton(t, w.Content(), "Public test realm (PTR)")
 	tapButton(t, w.Content(), "Setup")
 	folder, ok := findControl(w.Content(), func(e *widget.Entry) bool {
 		return strings.Contains(e.PlaceHolder, "PTR game folder")
@@ -304,13 +298,7 @@ func TestPTRCopyRecreatesDeletedFolderAndShowsProgress(t *testing.T) {
 	const token = "fixture-session"
 	ticks := make(chan time.Time, 1)
 	w, driver, production := openTestWindowWithToken(t, &windowTestAPI{statusTestAPI: statusTestAPI{token: token}}, ticks, token, nil)
-	profiles, ok := findControl(w.Content(), func(s *widget.Select) bool {
-		return slices.Contains(s.Options, "Public test realm (PTR)")
-	})
-	if !ok {
-		t.Fatal("game profiles are unavailable")
-	}
-	profiles.SetSelected("Public test realm (PTR)")
+	tapButton(t, w.Content(), "Public test realm (PTR)")
 	tapButton(t, w.Content(), "Setup")
 	folder, ok := findControl(w.Content(), func(e *widget.Entry) bool {
 		return strings.Contains(e.PlaceHolder, "PTR game folder")
@@ -396,13 +384,7 @@ func TestPTRCopyRecreatesDeletedFolderAndShowsProgress(t *testing.T) {
 
 func TestSettingsAppliesLauncherLanguageOnSave(t *testing.T) {
 	w, _ := openTestWindow(t, &windowTestAPI{}, nil)
-	profiles, ok := findControl(w.Content(), func(s *widget.Select) bool {
-		return slices.Contains(s.Options, "Public test realm (PTR)")
-	})
-	if !ok {
-		t.Fatal("game profiles are unavailable")
-	}
-	profiles.SetSelected("Public test realm (PTR)")
+	tapButton(t, w.Content(), "Public test realm (PTR)")
 	tapButton(t, w.Content(), "Settings")
 	settings := w.Canvas().Overlays().Top()
 	pick, ok := findControl(settings, func(s *widget.Select) bool {
@@ -548,29 +530,70 @@ func TestUpdateCanBeCanceledCleanly(t *testing.T) {
 	}
 }
 
-func TestLauncherReleaseBannerCanBeDismissed(t *testing.T) {
-	prev := checkLauncherRelease
-	t.Cleanup(func() { checkLauncherRelease = prev })
-	checkLauncherRelease = func(context.Context, string) (launcher.ReleaseInfo, bool) {
+func TestLauncherReleasePopupOffersUpdateAndLater(t *testing.T) {
+	prevCheck := checkLauncherRelease
+	prevCanUpdate := canSelfUpdateLauncher
+	prevSigConfigured := releaseSignatureConfigured
+	prevSelfUpdate := selfUpdateLauncher
+	prevRelaunch := relaunchLauncher
+	prevClose := closeAfterRelaunch
+	t.Cleanup(func() {
+		checkLauncherRelease = prevCheck
+		canSelfUpdateLauncher = prevCanUpdate
+		releaseSignatureConfigured = prevSigConfigured
+		selfUpdateLauncher = prevSelfUpdate
+		relaunchLauncher = prevRelaunch
+		closeAfterRelaunch = prevClose
+	})
+	checkLauncherRelease = func(context.Context, string, bool) (launcher.ReleaseInfo, bool) {
 		return launcher.ReleaseInfo{
-			Version: "v2.9.0",
-			URL:     "https://github.com/synthtrash/ebonhold-linux-patcher/releases/tag/v2.9.0",
+			Version:   "v2.9.0",
+			URL:       "https://github.com/synthtrash/ebonhold-linux-patcher/releases/tag/v2.9.0",
+			Notes:     "New visual upgrades and self-update.",
+			AssetName: "ebonhold-launcher-linux-amd64-wayland.tar.gz",
+			AssetURL:  "https://github.com/synthtrash/ebonhold-linux-patcher/releases/download/v2.9.0/ebonhold-launcher-linux-amd64-wayland.tar.gz",
+			SHA256URL: "https://github.com/synthtrash/ebonhold-linux-patcher/releases/download/v2.9.0/ebonhold-launcher-linux-amd64-wayland.tar.gz.sha256",
+			SigURL:    "https://github.com/synthtrash/ebonhold-linux-patcher/releases/download/v2.9.0/ebonhold-launcher-linux-amd64-wayland.tar.gz.sig",
 		}, true
 	}
+	canSelfUpdateLauncher = func(string) (string, bool) { return "/tmp/fake-launcher", true }
+	releaseSignatureConfigured = func() bool { return true }
+	var updated, relaunched, closed atomic.Bool
+	selfUpdateLauncher = func(_ context.Context, info launcher.ReleaseInfo, _ string, onProgress func(int64, int64)) (string, error) {
+		if onProgress != nil {
+			onProgress(1024, 2048)
+		}
+		updated.Store(info.Version == "v2.9.0")
+		return "/tmp/fake-launcher", nil
+	}
+	relaunchLauncher = func(path string) error {
+		relaunched.Store(path == "/tmp/fake-launcher")
+		return nil
+	}
+	closeAfterRelaunch = func(fyne.Window) { closed.Store(true) }
+
 	api := &windowTestAPI{statusTestAPI: statusTestAPI{token: "test-session"}}
 	w, driver, _ := openTestWindowWithToken(t, api, nil, api.token, nil)
-	driver.until(t, "launcher update banner", func() bool {
-		_, ok := findControl(w.Content(), func(l *widget.Label) bool { return l.Text == "Launcher v2.9.0 is available." })
+	driver.until(t, "launcher update popup", func() bool {
+		_, ok := findControl(w.Canvas().Overlays().Top(), func(l *widget.Label) bool {
+			return l.Text == "Ebonhold Launcher v2.9.0 is available."
+		})
 		return ok
 	})
-	link, ok := findControl(w.Content(), func(h *widget.Hyperlink) bool { return h.Text == "Download" })
-	if !ok || link.URL.String() != "https://github.com/synthtrash/ebonhold-linux-patcher/releases/tag/v2.9.0" {
-		t.Fatalf("release download link = %v", link)
+	if _, ok := findControl(w.Canvas().Overlays().Top(), func(b *widget.Button) bool { return b.Text == "Update & restart" }); !ok {
+		t.Fatal("update popup is missing Update & restart option")
 	}
-	tapButton(t, w.Content(), "Dismiss")
-	if _, visible := findControl(w.Content(), func(l *widget.Label) bool { return l.Text == "Launcher v2.9.0 is available." }); visible {
-		t.Fatal("release banner stayed visible after Dismiss")
+	// Clicking Later dismisses the popup and shows the subtle top banner.
+	tapButton(t, w.Canvas().Overlays().Top(), "Later")
+	if _, ok := findControl(w.Content(), func(l *widget.Label) bool { return l.Text == "Launcher v2.9.0 is available." }); !ok {
+		t.Fatal("clicking Later did not reveal the subtle release banner")
 	}
+	// Clicking Update… on the banner reopens the popup, and Update & restart runs the updater.
+	tapButton(t, w.Content(), "Update…")
+	tapButton(t, w.Canvas().Overlays().Top(), "Update & restart")
+	driver.until(t, "launcher update completion and relaunch", func() bool {
+		return updated.Load() && relaunched.Load() && closed.Load()
+	})
 }
 
 func TestOfflineManagedAddonRemovalRequiresConfirmation(t *testing.T) {

@@ -274,11 +274,7 @@ func testHomeSignIn(t *testing.T, remember bool) {
 	if _, visible := button("Sign in"); visible {
 		t.Fatal("Sign in still visible after authentication")
 	}
-	profile, ok := findControl(w.Content(), func(selectBox *widget.Select) bool { return selectBox.Selected == "Production realm" })
-	if !ok {
-		t.Fatal("Home profile selector is missing")
-	}
-	profile.SetSelected("Public test realm (PTR)")
+	tapButton(t, w.Content(), "Public test realm (PTR)")
 	waitButton("Sign in")
 	for _, label := range []string{"Update files", "Sign out…"} {
 		if _, visible := button(label); visible {
@@ -298,7 +294,7 @@ func testHomeSignIn(t *testing.T, remember bool) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("sign-in without consent left a saved password: %v", err)
 	}
-	profile.SetSelected("Production realm")
+	tapButton(t, w.Content(), "Production realm")
 	stored := tokenPath
 	if remember {
 		waitButton("Sign in")
