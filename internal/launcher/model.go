@@ -95,12 +95,15 @@ type LoginPrompt interface {
 }
 
 type Progress struct {
-	Stage   string
-	Message string
-	Path    string
-	Current int
-	Issue   string // Verification result: "missing", "mismatch", or "unreadable".
-	Total   int
+	Stage        string
+	Message      string
+	Path         string
+	Current      int
+	Issue        string // Verification result: "missing", "mismatch", or "unreadable".
+	Total        int
+	BytesCurrent int64
+	BytesTotal   int64
+	Fraction     float64
 }
 
 type ProgressFunc func(Progress)

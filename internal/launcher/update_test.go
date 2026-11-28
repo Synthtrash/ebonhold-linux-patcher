@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type updaterAPI struct {
@@ -95,7 +96,9 @@ func setupUpdater(t *testing.T, api *updaterAPI) (string, *Updater) {
 	if api.data == nil {
 		api.data = map[string][]byte{}
 	}
-	return root, NewUpdater(api, nil, root)
+	u := NewUpdater(api, nil, root)
+	u.retryDelay = func(int) time.Duration { return 0 }
+	return root, u
 }
 func mustWrite(t *testing.T, path string, data []byte) {
 	t.Helper()
@@ -249,11 +252,14 @@ func TestUpdaterAtomicReplacementAndChecksumFailure(t *testing.T) {
 	if string(got) != string(data) || res.Downloaded != 1 {
 		t.Fatalf("replacement = %q, result %+v", got, res)
 	}
-	if len(events) < 2 || events[0].Stage != "plan" || events[0].Path != "game.dat" {
-		t.Fatalf("update plan was not reported before download: %+v", events)
+	var stages []string
+	for _, ev := range events {
+		if ev.Path == "game.dat" && ev.Stage != "download_progress" {
+			stages = append(stages, ev.Stage)
+		}
 	}
-	if events[1].Stage != "download" || events[1].Path != "game.dat" {
-		t.Fatalf("download progress = %+v", events)
+	if strings.Join(stages, ",") != "check,plan,download" {
+		t.Fatalf("update stages = %v (all events: %+v), want check,plan,download", stages, events)
 	}
 	api.badDownload = true
 	api.data = map[string][]byte{"1": data}
@@ -607,5 +613,74 @@ func TestUpdaterRealmlistAndCacheAfterSuccess(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(outside, "linked.wdb")); err != nil {
 		t.Fatal("cache cleanup followed a symlink")
+	}
+}
+
+func TestUpdaterDoesNotRetryPermanent404(t *testing.T) {
+	data := []byte("payload")
+	api := &updaterAPI{
+		data: map[string][]byte{"1": data},
+		onDownload: func() error {
+			return &HTTPError{StatusCode: 404, Message: "not found"}
+		},
+	}
+	_, u := setupUpdater(t, api)
+	_, err := u.Run(context.Background(), manifest(nil, game(file("1", "missing.dat", data, nil))), "token", UpdateOptions{GameSlug: "retail"}, nil)
+	if err == nil {
+		t.Fatal("expected 404 failure")
+	}
+	if api.downloadCalls != 1 {
+		t.Fatalf("downloadCalls = %d, want 1 (should not retry HTTP 404)", api.downloadCalls)
+	}
+}
+
+func TestUpdaterRefreshesExpiredSignedLinkOn403(t *testing.T) {
+	data := []byte("payload")
+	attempts := 0
+	api := &updaterAPI{
+		data: map[string][]byte{"1": data},
+		onDownload: func() error {
+			attempts++
+			if attempts == 1 {
+				return &HTTPError{StatusCode: 403, Message: "expired signature"}
+			}
+			return nil
+		},
+	}
+	root, u := setupUpdater(t, api)
+	res, err := u.Run(context.Background(), manifest(nil, game(file("1", "patch.dat", data, nil))), "token", UpdateOptions{GameSlug: "retail"}, nil)
+	if err != nil || res.Downloaded != 1 {
+		t.Fatalf("result=%+v err=%v", res, err)
+	}
+	if api.urlCalls["1"] != 2 || api.downloadCalls != 2 {
+		t.Fatalf("urlCalls=%d downloadCalls=%d, want 2/2", api.urlCalls["1"], api.downloadCalls)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "patch.dat")); err != nil || string(got) != string(data) {
+		t.Fatalf("downloaded file = %q, %v", got, err)
+	}
+}
+
+func TestUpdaterReportsByteProgressAndRespectsCancel(t *testing.T) {
+	data := []byte("streaming payload bytes")
+	api := &updaterAPI{data: map[string][]byte{"1": data}}
+	_, u := setupUpdater(t, api)
+	var sawBytes bool
+	_, err := u.Run(context.Background(), manifest(nil, game(file("1", "stream.dat", data, nil))), "token", UpdateOptions{GameSlug: "retail"}, func(p Progress) {
+		if p.Stage == "download_progress" && p.BytesCurrent > 0 {
+			sawBytes = true
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sawBytes {
+		t.Fatal("expected download_progress event with BytesCurrent > 0")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = u.Run(ctx, manifest(nil, game(file("1", "stream.dat", data, nil))), "token", UpdateOptions{GameSlug: "retail"}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Run err = %v, want context.Canceled", err)
 	}
 }

@@ -225,6 +225,9 @@ func (a *HTTPAPI) Download(ctx context.Context, downloadURL string, dst io.Write
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return &HTTPError{StatusCode: resp.StatusCode, Message: fmt.Sprintf("download returned HTTP %d", resp.StatusCode)}
 	}
+	if sized, ok := dst.(interface{ SetContentLength(int64) }); ok && resp.ContentLength > 0 {
+		sized.SetContentLength(resp.ContentLength)
+	}
 	if _, err := io.Copy(dst, resp.Body); err != nil {
 		if err := requestCtx.Err(); err != nil {
 			return fmt.Errorf("download stream: %w", err)

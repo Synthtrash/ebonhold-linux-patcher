@@ -14,19 +14,22 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
 type Updater struct {
-	api  API
-	auth *Authenticator
-	root string
+	api        API
+	auth       *Authenticator
+	root       string
+	retryDelay func(attempt int) time.Duration
 }
 
 func NewUpdater(api API, auth *Authenticator, root string) *Updater {
@@ -186,30 +189,85 @@ func (u *Updater) Run(ctx context.Context, manifest Manifest, token string, opts
 		}()
 	}
 
+	type checkOutcome struct {
+		missing    bool
+		mismatched bool
+		err        error
+	}
+	outcomes := make([]checkOutcome, len(files))
+	checkCtx, cancelCheck := context.WithCancel(ctx)
+	defer cancelCheck()
+	workers := min(4, max(1, runtime.GOMAXPROCS(0)), len(files))
+	jobsCh := make(chan int, len(files))
+	for i := range files {
+		jobsCh <- i
+	}
+	close(jobsCh)
+	var checkMu sync.Mutex
+	checkedCount := 0
+	var checkWG sync.WaitGroup
+	for range workers {
+		checkWG.Add(1)
+		go func() {
+			defer checkWG.Done()
+			for idx := range jobsCh {
+				if err := checkCtx.Err(); err != nil {
+					outcomes[idx].err = err
+					return
+				}
+				f := files[idx]
+				path, err := u.destination(f.Path)
+				if err != nil {
+					outcomes[idx].err = err
+					cancelCheck()
+					return
+				}
+				info, err := os.Lstat(path)
+				if errors.Is(err, os.ErrNotExist) {
+					outcomes[idx].missing = true
+				} else if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+					outcomes[idx].err = fmt.Errorf("unsafe destination: %s", f.Path)
+					cancelCheck()
+					return
+				} else {
+					actual, err := fileMD5(checkCtx, path)
+					if err != nil {
+						outcomes[idx].err = err
+						cancelCheck()
+						return
+					}
+					want, _ := manifestMD5(f.Hash)
+					if actual != want {
+						outcomes[idx].mismatched = true
+					}
+				}
+				if progress != nil {
+					checkMu.Lock()
+					checkedCount++
+					progress(Progress{Stage: "check", Path: f.Path, Current: checkedCount, Total: len(files)})
+					checkMu.Unlock()
+				}
+			}
+		}()
+	}
+	checkWG.Wait()
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	needed := make([]ManifestFile, 0, len(files))
-	for _, f := range files {
-		path, err := u.destination(f.Path)
-		if err != nil {
-			return result, err
+	for i, f := range files {
+		o := outcomes[i]
+		if o.err != nil {
+			return result, o.err
 		}
-		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
+		switch {
+		case o.missing:
 			result.Missing++
 			needed = append(needed, f)
-			continue
-		}
-		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-			return result, fmt.Errorf("unsafe destination: %s", f.Path)
-		}
-		actual, err := fileMD5(path)
-		if err != nil {
-			return result, err
-		}
-		want, _ := manifestMD5(f.Hash)
-		if actual != want {
+		case o.mismatched:
 			result.Mismatched++
 			needed = append(needed, f)
-		} else {
+		default:
 			result.Current++
 		}
 	}
@@ -227,6 +285,9 @@ func (u *Updater) Run(ctx context.Context, manifest Manifest, token string, opts
 	result.Token = newToken
 	result.Downloaded = len(needed) - len(failed)
 	result.FilesUpdated = result.Downloaded > 0
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	if len(failed) != 0 {
 		result.FailedFiles = failed
 		return result, fileFailuresError("failed to download", failed)
@@ -383,7 +444,7 @@ func (u *Updater) destination(rel string) (string, error) {
 	return current, nil
 }
 
-func fileMD5(path string) (string, error) {
+func fileMD5(ctx context.Context, path string) (string, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", err
@@ -397,44 +458,88 @@ func fileMD5(path string) (string, error) {
 		return "", fmt.Errorf("not a regular file: %s", path)
 	}
 	h := md5.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, contextReader{ctx: ctx, reader: f}); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func (u *Updater) verify(ctx context.Context, files []ManifestFile, result UpdateResult, progress ProgressFunc) (UpdateResult, error) {
+	type verifyOutcome struct {
+		issue  string
+		detail string
+	}
+	outcomes := make([]verifyOutcome, len(files))
+	workers := min(4, max(1, runtime.GOMAXPROCS(0)), len(files))
+	jobsCh := make(chan int, len(files))
+	for i := range files {
+		jobsCh <- i
+	}
+	close(jobsCh)
+	var progressMu sync.Mutex
+	done := make([]bool, len(files))
+	nextEmit := 0
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobsCh {
+				if ctx.Err() != nil {
+					return
+				}
+				f := files[idx]
+				var got string
+				path, err := u.destination(f.Path)
+				if err == nil {
+					got, err = fileMD5(ctx, path)
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				want, _ := manifestMD5(f.Hash)
+				var issue, detail string
+				switch {
+				case errors.Is(err, os.ErrNotExist):
+					issue, detail = "missing", "file is missing"
+				case err != nil:
+					issue, detail = "unreadable", err.Error()
+				case got != want:
+					issue, detail = "mismatch", "checksum mismatch"
+				}
+				outcomes[idx] = verifyOutcome{issue: issue, detail: detail}
+				if progress != nil {
+					progressMu.Lock()
+					done[idx] = true
+					for nextEmit < len(files) && done[nextEmit] {
+						emitted := files[nextEmit]
+						o := outcomes[nextEmit]
+						progress(Progress{Stage: "verify", Path: emitted.Path, Current: nextEmit + 1, Total: len(files), Issue: o.issue, Message: o.detail})
+						nextEmit++
+					}
+					progressMu.Unlock()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	var bad []FileFailure
 	for i, f := range files {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		var got string
-		path, err := u.destination(f.Path)
-		if err == nil {
-			got, err = fileMD5(path)
-		}
-		want, _ := manifestMD5(f.Hash)
+		o := outcomes[i]
 		result.Checked++
-		var issue, detail string
-		switch {
-		case errors.Is(err, os.ErrNotExist):
+		switch o.issue {
+		case "missing":
 			result.Missing++
-			issue, detail = "missing", "file is missing"
-		case err != nil:
+		case "unreadable", "mismatch":
 			result.Mismatched++
-			issue, detail = "unreadable", err.Error()
-		case got != want:
-			result.Mismatched++
-			issue, detail = "mismatch", "checksum mismatch"
 		default:
 			result.Current++
 		}
-		if issue != "" {
-			bad = append(bad, FileFailure{Path: f.Path, Reason: detail})
-		}
-		if progress != nil {
-			progress(Progress{Stage: "verify", Path: f.Path, Current: i + 1, Total: len(files), Issue: issue, Message: detail})
+		if o.issue != "" {
+			bad = append(bad, FileFailure{Path: f.Path, Reason: o.detail})
 		}
 	}
 	var verifyErr error
@@ -563,7 +668,7 @@ func (u *Updater) downloadFiles(ctx context.Context, installation *os.Root, file
 			}
 		}
 	}
-	failed = append(failed, u.transfer(ctx, installation, downloadJobs, beforeWrite, progress)...)
+	failed = append(failed, u.transfer(ctx, installation, downloadJobs, token, beforeWrite, progress)...)
 	slices.SortFunc(failed, func(a, b FileFailure) int { return strings.Compare(a.Path, b.Path) })
 	return failed, token
 }
@@ -576,28 +681,122 @@ func validHTTPS(raw string) error {
 	return nil
 }
 
-func (u *Updater) transfer(ctx context.Context, installation *os.Root, jobs []downloadJob, beforeWrite func() error, progress ProgressFunc) []FileFailure {
+func retryableDownloadError(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	var status *HTTPError
+	if errors.As(err, &status) {
+		switch status.StatusCode {
+		case http.StatusBadRequest, http.StatusNotFound, http.StatusGone:
+			return false
+		}
+	}
+	return true
+}
+
+func (u *Updater) transfer(ctx context.Context, installation *os.Root, jobs []downloadJob, token string, beforeWrite func() error, progress ProgressFunc) []FileFailure {
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
 	var mu sync.Mutex
 	var failed []FileFailure
 	var progressMu sync.Mutex
 	completed := 0
-	for _, job := range jobs {
+	activeBytes := make([]int64, len(jobs))
+	activeTotal := make([]int64, len(jobs))
+	done := make([]bool, len(jobs))
+	snapshot := func() (bytesCurrent, bytesTotal int64, fraction float64) {
+		var sumFrac float64
+		for i := range jobs {
+			bytesCurrent += activeBytes[i]
+			bytesTotal += activeTotal[i]
+			if done[i] {
+				sumFrac += 1
+			} else if activeTotal[i] > 0 {
+				sumFrac += min(1.0, float64(activeBytes[i])/float64(activeTotal[i]))
+			}
+		}
+		if len(jobs) > 0 {
+			fraction = sumFrac / float64(len(jobs))
+		}
+		return bytesCurrent, bytesTotal, fraction
+	}
+	for jobIdx, job := range jobs {
 		wg.Add(1)
-		go func() {
+		go func(idx int, job downloadJob) {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-sem }()
 			parent := filepath.Dir(job.file.Path)
 			dir, err := openUpdateDir(installation, parent, unix.O_PATH, true)
 			if err == nil {
 				defer dir.Close()
+				refreshedLink := false
 				for attempt := 0; attempt < 3; attempt++ {
-					err = downloadAtomic(ctx, u.api, job.url, dir, filepath.Base(job.file.Path), job.file.Hash, beforeWrite)
+					if ctx.Err() != nil {
+						err = ctx.Err()
+						break
+					}
+					if progress != nil {
+						progressMu.Lock()
+						activeBytes[idx] = 0
+						activeTotal[idx] = 0
+						progressMu.Unlock()
+					}
+					var onBytes func(written, total int64)
+					if progress != nil {
+						onBytes = func(written, total int64) {
+							progressMu.Lock()
+							activeBytes[idx] = written
+							if total > 0 {
+								activeTotal[idx] = total
+							}
+							bytesCurrent, bytesTotal, fraction := snapshot()
+							progress(Progress{
+								Stage:        "download_progress",
+								Path:         job.file.Path,
+								Current:      completed,
+								Total:        len(jobs),
+								BytesCurrent: bytesCurrent,
+								BytesTotal:   bytesTotal,
+								Fraction:     fraction,
+							})
+							progressMu.Unlock()
+						}
+					}
+					err = downloadAtomic(ctx, u.api, job.url, dir, filepath.Base(job.file.Path), job.file.Hash, beforeWrite, onBytes)
 					if err == nil {
 						err = checkUpdateDirectory(installation, parent, dir)
 						break
+					}
+					if !retryableDownloadError(ctx, err) || attempt == 2 {
+						break
+					}
+					if unauthorized(err) && !refreshedLink {
+						refreshedLink = true
+						if fresh, linkErr := u.downloadLink(ctx, token, job.file); linkErr == nil {
+							job.url = fresh.url
+						}
+					}
+					delay := 250 * time.Millisecond * time.Duration(1<<attempt)
+					if u.retryDelay != nil {
+						delay = u.retryDelay(attempt)
+					}
+					if delay > 0 {
+						timer := time.NewTimer(delay)
+						select {
+						case <-ctx.Done():
+							timer.Stop()
+							err = ctx.Err()
+						case <-timer.C:
+						}
+						if ctx.Err() != nil {
+							break
+						}
 					}
 				}
 			}
@@ -608,17 +807,60 @@ func (u *Updater) transfer(ctx context.Context, installation *os.Root, jobs []do
 				mu.Unlock()
 			} else if progress != nil {
 				progressMu.Lock()
+				done[idx] = true
 				completed++
-				progress(Progress{Stage: "download", Path: job.file.Path, Current: completed, Total: len(jobs)})
+				bytesCurrent, bytesTotal, fraction := snapshot()
+				progress(Progress{
+					Stage:        "download",
+					Path:         job.file.Path,
+					Current:      completed,
+					Total:        len(jobs),
+					BytesCurrent: bytesCurrent,
+					BytesTotal:   bytesTotal,
+					Fraction:     fraction,
+				})
 				progressMu.Unlock()
 			}
-		}()
+		}(jobIdx, job)
 	}
 	wg.Wait()
 	return failed
 }
 
-func downloadAtomic(ctx context.Context, api API, rawURL string, dir *os.File, name, encodedHash string, beforeWrite func() error) error {
+type downloadMeterWriter struct {
+	dst        io.Writer
+	hash       io.Writer
+	written    int64
+	total      int64
+	lastReport time.Time
+	onBytes    func(written, total int64)
+}
+
+func (w *downloadMeterWriter) SetContentLength(n int64) {
+	w.total = n
+	if w.onBytes != nil {
+		w.lastReport = time.Now()
+		w.onBytes(w.written, w.total)
+	}
+}
+
+func (w *downloadMeterWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	if n > 0 {
+		_, _ = w.hash.Write(p[:n])
+		w.written += int64(n)
+		if w.onBytes != nil {
+			now := time.Now()
+			if w.lastReport.IsZero() || now.Sub(w.lastReport) >= 80*time.Millisecond {
+				w.lastReport = now
+				w.onBytes(w.written, w.total)
+			}
+		}
+	}
+	return n, err
+}
+
+func downloadAtomic(ctx context.Context, api API, rawURL string, dir *os.File, name, encodedHash string, beforeWrite func() error, onBytes func(written, total int64)) error {
 	if err := validHTTPS(rawURL); err != nil {
 		return err
 	}
@@ -628,11 +870,15 @@ func downloadAtomic(ctx context.Context, api API, rawURL string, dir *os.File, n
 	}
 	return commitUpdateFile(dir, name, func(dst io.Writer) error {
 		hash := md5.New()
-		if err := api.Download(ctx, rawURL, io.MultiWriter(dst, hash)); err != nil {
+		meter := &downloadMeterWriter{dst: dst, hash: hash, onBytes: onBytes}
+		if err := api.Download(ctx, rawURL, meter); err != nil {
 			return err
 		}
 		if hex.EncodeToString(hash.Sum(nil)) != want {
 			return errors.New("download checksum mismatch")
+		}
+		if onBytes != nil && meter.written > 0 {
+			onBytes(meter.written, max(meter.total, meter.written))
 		}
 		return nil
 	}, beforeWrite)

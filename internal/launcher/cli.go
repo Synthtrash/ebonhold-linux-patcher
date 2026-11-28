@@ -492,7 +492,7 @@ func RunCLI(ctx context.Context, api API, root string, args []string, console *C
 			fmt.Fprintf(console.Err, "[WARN] %s: %s\n", progress.Path, progress.Message)
 			return
 		}
-		if opts.Quiet {
+		if opts.Quiet || progress.Stage == "check" || progress.Stage == "download_progress" {
 			return
 		}
 		if progress.Total > 0 {
