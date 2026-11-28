@@ -146,6 +146,10 @@ func findControl[T fyne.CanvasObject](obj fyne.CanvasObject, match func(T) bool)
 	switch node := obj.(type) {
 	case *container.Scroll:
 		return findControl(node.Content, match)
+	case *container.AppTabs:
+		if tab := node.Selected(); tab != nil {
+			return findControl(tab.Content, match)
+		}
 	case *widget.PopUp:
 		return findControl(node.Content, match)
 	case *fyne.Container:
@@ -363,6 +367,11 @@ func TestHeaderServerStatusRefreshesOnTick(t *testing.T) {
 		})
 	}
 	waitForStatus("Shared server online · test")
+	if _, ok := findControl(w.Content(), func(label *widget.Label) bool {
+		return label.Text == "Linux · "+launcher.BuildVersion()
+	}); !ok {
+		t.Fatal("header does not display the launcher build version")
+	}
 	tab := func(text string) *widget.Button {
 		t.Helper()
 		button, ok := findControl(w.Content(), func(button *widget.Button) bool { return button.Text == text })
