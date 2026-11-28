@@ -46,6 +46,7 @@ If you move or delete a test copy, reopen **Setup** on that profile. **Create PT
 - Run `--version` to identify the build when reporting a problem. **Copy details** includes the same version.
 - **Add-ons** shows what you can install or update. Removal only affects add-ons installed by this launcher and moves them to a backup.
 - **News** shows the latest posts from Project Ebonhold. No sign-in needed.
+- **Timeline** under **News** or on Home shows the announced patch dates, item levels, and raid unlocks. No sign-in needed. It is a dated snapshot; choose **View current schedule** to check for changes on the Ebonhold website.
 - **Player Guide** under **Latest news** on Home opens the gameplay guide in your browser.
 - In **Settings**, you can make **Play** check for updates first, choose the launcher language, or pick game language and HD patches for the next update. Enter Bottles launch arguments one per line, without quotes. Set Steam or Lutris launch arguments in those apps.
 - **Settings → Launch → Add to Applications** puts Ebonhold Linux Launcher in your app menu without `sudo`. If you move the executable, run it from its new location and add the shortcut again.

@@ -2,8 +2,10 @@ package ui
 
 import (
 	"context"
+	"image/color"
 	"net/url"
 	"strconv"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -31,11 +33,21 @@ func newNewsView(ctx context.Context, tr translate, fetch func(context.Context) 
 	previewTitle := canvas.NewText(tr("Latest news"), hexColor(colorText))
 	previewTitle.TextSize = 16
 	previewTitle.TextStyle.Bold = true
-	viewAll := widget.NewButton(tr("All news"), showNews)
+	var selectSection func(int)
+	viewAll := widget.NewButton(tr("All news"), func() {
+		selectSection(0)
+		showNews()
+	})
 	viewAll.Importance = widget.LowImportance
 	previewHeader := container.NewBorder(nil, nil, nil, viewAll, container.NewHBox(container.NewCenter(previewTitle)))
 	playerGuide := widget.NewHyperlink(tr("Player Guide"), &url.URL{Scheme: "https", Host: "www.project-ebonhold.com", Path: "/support/player-guide-v2"})
-	previewPanel := container.NewVBox(previewHeader, previewStatusRow, previewEntries, widget.NewSeparator(), container.NewHBox(flushText(playerGuide)))
+	viewTimeline := widget.NewButton(tr("Timeline"), func() {
+		selectSection(1)
+		showNews()
+	})
+	viewTimeline.Importance = widget.LowImportance
+	previewLinks := container.NewBorder(nil, nil, container.NewCenter(flushText(playerGuide)), viewTimeline)
+	previewPanel := container.NewVBox(previewHeader, previewStatusRow, previewEntries, widget.NewSeparator(), previewLinks)
 	setStatus := func(text string) {
 		status.SetText(text)
 		status.Show()
@@ -81,7 +93,7 @@ func newNewsView(ctx context.Context, tr translate, fetch func(context.Context) 
 					link := site
 					link.Path += "/" + strconv.FormatInt(article.ID, 10)
 					headline := widget.NewHyperlinkWithStyle(article.Title, &link, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-					headline.Wrapping = fyne.TextWrapBreak
+					headline.Wrapping = fyne.TextWrapWord
 					var dateBuf [32]byte
 					month := tr(article.Date.Month().String()[:3])
 					dayMonth := append(article.Date.AppendFormat(dateBuf[:0], "2 "), month...)
@@ -91,7 +103,7 @@ func newNewsView(ctx context.Context, tr translate, fetch func(context.Context) 
 					row := container.NewVBox(container.NewBorder(nil, nil, nil, dateLabel, headline))
 					if article.Description != "" {
 						description := widget.NewLabel(article.Description)
-						description.Wrapping = fyne.TextWrapBreak
+						description.Wrapping = fyne.TextWrapWord
 						row.Add(description)
 					}
 					entries.Objects = append(entries.Objects, widget.NewSeparator(), row)
@@ -119,6 +131,36 @@ func newNewsView(ctx context.Context, tr translate, fetch func(context.Context) 
 		}()
 	}
 	header := container.NewBorder(nil, nil, nil, container.NewHBox(refresh, container.NewCenter(allNews)), container.NewHBox(title))
-	tab = container.NewBorder(container.NewVBox(header, status), nil, nil, nil, scroll)
+	posts := container.NewBorder(container.NewVBox(header, status), nil, nil, nil, scroll)
+	timeline := newTimelineView(tr, time.Now())
+	pages := [...]fyne.CanvasObject{posts, timeline}
+	page := container.NewStack(pages[0])
+	tabs := container.NewHBox()
+	var underlines [len(pages)]*canvas.Rectangle
+	accent := hexColor(colorBlue)
+	selectSection = func(index int) {
+		if index < 0 || index >= len(pages) {
+			return
+		}
+		page.Objects[0] = pages[index]
+		for j, line := range underlines {
+			line.FillColor = color.Transparent
+			if index == j {
+				line.FillColor = accent
+			}
+			line.Refresh()
+		}
+		page.Refresh()
+	}
+	for i, name := range [...]string{tr("Latest posts"), tr("Timeline")} {
+		tabButton := widget.NewButton(name, func() { selectSection(i) })
+		tabButton.Importance = widget.LowImportance
+		line := canvas.NewRectangle(color.Transparent)
+		line.SetMinSize(fyne.NewSize(0, 3))
+		underlines[i] = line
+		tabs.Add(container.NewVBox(tabButton, line))
+	}
+	underlines[0].FillColor = accent
+	tab = container.NewBorder(container.NewVBox(tabs, widget.NewSeparator()), nil, nil, nil, page)
 	return tab, previewPanel, refresh.OnTapped
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 	"github.com/synthtrash/ebonhold-linux-patcher/internal/launcher"
@@ -434,25 +435,58 @@ func TestSettingsAppliesLauncherLanguageOnSave(t *testing.T) {
 	}
 }
 
-type catalogTestAPI struct{ windowTestAPI }
+type catalogTestAPI struct {
+	windowTestAPI
+	addons []launcher.Addon
+}
 
 func (a *catalogTestAPI) Addons(_ context.Context, token string) ([]launcher.Addon, error) {
 	if token != a.token {
 		return nil, &launcher.HTTPError{StatusCode: 401}
 	}
-	return []launcher.Addon{{ID: 209, Name: "ElvUI"}, {ID: 210, Name: "Another add-on"}}, nil
+	if a.addons != nil {
+		return a.addons, nil
+	}
+	return []launcher.Addon{
+		{ID: 209, Name: "ElvUI", Description: "Complete UI replacement", FileSizeBytes: 2 << 20, UpdatedAt: "2026-11-15T12:00:00Z"},
+		{ID: 210, Name: "Another add-on", Description: "Extra utility tools", FileSizeBytes: 512 << 10, UpdatedAt: "2026-11-10T00:00:00Z"},
+	}, nil
 }
 
 func TestAddonCatalogActionFollowsProfileSignIn(t *testing.T) {
 	api := &catalogTestAPI{windowTestAPI: windowTestAPI{statusTestAPI: statusTestAPI{token: "test-token"}}}
 	w, driver, _ := openTestWindowWithToken(t, api, nil, api.token, nil)
-	tapButton(t, w.Content(), "Add-ons")
-	driver.until(t, "the whole signed-in catalog", func() bool {
-		_, ok := findControl(w.Content(), func(group *widget.CheckGroup) bool {
-			return slices.Equal(group.Options, []string{"ElvUI · ID 209", "Another add-on · ID 210"})
+	// Startup check updates Home add-on status automatically when signed in.
+	driver.until(t, "Home startup add-on summary", func() bool {
+		_, ok := findControl(w.Content(), func(label *widget.Label) bool {
+			return label.Text == "Production · 0 installed · 0 updates or repairs"
 		})
 		return ok
 	})
+	tapButton(t, w.Content(), "Add-ons")
+	var list *widget.List
+	driver.until(t, "the whole signed-in catalog", func() bool {
+		var ok bool
+		list, ok = findControl(w.Content(), func(l *widget.List) bool {
+			return l.Length() == 2
+		})
+		return ok
+	})
+	list.Select(0)
+	if _, ok := findControl(w.Content(), func(label *widget.Label) bool {
+		return label.Text == "Complete UI replacement"
+	}); !ok {
+		t.Fatal("Add-ons inspector does not show the selected add-on description")
+	}
+	if _, ok := findControl(w.Content(), func(label *widget.Label) bool {
+		return strings.Contains(label.Text, "2.0 MiB") && strings.Contains(label.Text, "15 Nov 2026")
+	}); !ok {
+		t.Fatal("Add-ons inspector does not show file size and updated date")
+	}
+	removeBtn, ok := findControl(w.Content(), func(b *widget.Button) bool { return b.Text == "Remove selected" })
+	if !ok || !removeBtn.Disabled() {
+		t.Fatal("Remove selected should stay disabled when no launcher-managed add-ons are selected")
+	}
 	tapButton(t, w.Content(), "Refresh catalog")
 	if _, found := findControl(w.Content(), func(button *widget.Button) bool {
 		return strings.Contains(button.Text, "Sign in") || button.Text == "Check installed"
@@ -470,4 +504,141 @@ func TestAddonCatalogActionFollowsProfileSignIn(t *testing.T) {
 		_, ok := findControl(w.Content(), func(button *widget.Button) bool { return button.Text == "Sign in" })
 		return ok
 	})
+}
+
+type blockingDownloadAPI struct {
+	windowTestAPI
+	started chan struct{}
+}
+
+func (a *blockingDownloadAPI) DownloadURL(context.Context, string, string) (string, error) {
+	return "https://files.example/big.mpq", nil
+}
+
+func (a *blockingDownloadAPI) Download(ctx context.Context, _ string, _ io.Writer) error {
+	select {
+	case a.started <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestUpdateCanBeCanceledCleanly(t *testing.T) {
+	hash := md5.Sum([]byte("big patch"))
+	api := &blockingDownloadAPI{started: make(chan struct{}, 1)}
+	api.token = "test-session"
+	api.manifest = launcher.Manifest{Success: true, Data: launcher.ManifestData{Games: []launcher.Game{{
+		Slug: "roguelike-prod", Files: []launcher.ManifestFile{{ID: "1", Path: "Data/patch-big.MPQ", Hash: base64.StdEncoding.EncodeToString(hash[:])}},
+	}}}}
+	w, driver, _ := openTestWindowWithToken(t, api, nil, api.token, nil)
+	driver.until(t, "signed-in update action", func() bool {
+		button, found := findControl(w.Content(), func(b *widget.Button) bool { return b.Text == "Update files" })
+		return found && !button.Disabled()
+	})
+	tapButton(t, w.Content(), "Update files")
+	<-api.started
+	tapButton(t, w.Content(), "Cancel")
+	driver.until(t, "canceled update state", func() bool {
+		_, found := findControl(w.Content(), func(l *widget.Label) bool { return l.Text == "Update canceled." })
+		return found
+	})
+	if w.Canvas().Overlays().Top() != nil {
+		t.Fatal("canceling an update should not open an error dialog")
+	}
+}
+
+func TestLauncherReleaseBannerCanBeDismissed(t *testing.T) {
+	prev := checkLauncherRelease
+	t.Cleanup(func() { checkLauncherRelease = prev })
+	checkLauncherRelease = func(context.Context, string) (launcher.ReleaseInfo, bool) {
+		return launcher.ReleaseInfo{
+			Version: "v2.9.0",
+			URL:     "https://github.com/synthtrash/ebonhold-linux-patcher/releases/tag/v2.9.0",
+		}, true
+	}
+	api := &windowTestAPI{statusTestAPI: statusTestAPI{token: "test-session"}}
+	w, driver, _ := openTestWindowWithToken(t, api, nil, api.token, nil)
+	driver.until(t, "launcher update banner", func() bool {
+		_, ok := findControl(w.Content(), func(l *widget.Label) bool { return l.Text == "Launcher v2.9.0 is available." })
+		return ok
+	})
+	link, ok := findControl(w.Content(), func(h *widget.Hyperlink) bool { return h.Text == "Download" })
+	if !ok || link.URL.String() != "https://github.com/synthtrash/ebonhold-linux-patcher/releases/tag/v2.9.0" {
+		t.Fatalf("release download link = %v", link)
+	}
+	tapButton(t, w.Content(), "Dismiss")
+	if _, visible := findControl(w.Content(), func(l *widget.Label) bool { return l.Text == "Launcher v2.9.0 is available." }); visible {
+		t.Fatal("release banner stayed visible after Dismiss")
+	}
+}
+
+func TestOfflineManagedAddonRemovalRequiresConfirmation(t *testing.T) {
+	api := &windowTestAPI{statusTestAPI: statusTestAPI{token: "unused"}}
+	w, driver, root := openTestWindowWithToken(t, api, nil, "", nil)
+	addonsDir := filepath.Join(root, "Interface", "AddOns")
+	if err := os.MkdirAll(filepath.Join(addonsDir, "ElvUI"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(addonsDir, "ElvUI", "init.lua"), []byte("-- lua"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stateJSON := `{"addons":{"209":{"name":"ElvUI","updated_at":"2026-11-01T00:00:00Z","folders":["ElvUI"]}}}`
+	if err := os.WriteFile(filepath.Join(addonsDir, ".ebonhold-launcher-addons.json"), []byte(stateJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	tapButton(t, w.Content(), "Add-ons")
+	var list *widget.List
+	driver.until(t, "offline managed add-on list", func() bool {
+		var ok bool
+		list, ok = findControl(w.Content(), func(l *widget.List) bool { return l.Length() == 1 })
+		return ok
+	})
+	// Find the rendered row checkbox inside the list's widget renderer.
+	var findInRenderer func(fyne.CanvasObject) *widget.Check
+	findInRenderer = func(obj fyne.CanvasObject) *widget.Check {
+		if c, ok := obj.(*widget.Check); ok {
+			return c
+		}
+		if w, ok := obj.(fyne.Widget); ok {
+			for _, child := range test.WidgetRenderer(w).Objects() {
+				if found := findInRenderer(child); found != nil {
+					return found
+				}
+			}
+		}
+		if c, ok := obj.(*fyne.Container); ok {
+			for _, child := range c.Objects {
+				if found := findInRenderer(child); found != nil {
+					return found
+				}
+			}
+		}
+		if s, ok := obj.(*container.Scroll); ok {
+			return findInRenderer(s.Content)
+		}
+		return nil
+	}
+	list.Refresh()
+	check := findInRenderer(list)
+	if check == nil {
+		t.Fatal("addon row checkbox not rendered")
+	}
+	test.Tap(check)
+	tapButton(t, w.Content(), "Remove selected")
+	// Canceling keeps the add-on folder in place.
+	tapButton(t, w.Canvas().Overlays().Top(), "Cancel")
+	if _, err := os.Stat(filepath.Join(addonsDir, "ElvUI", "init.lua")); err != nil {
+		t.Fatalf("canceling removal deleted add-on: %v", err)
+	}
+	tapButton(t, w.Content(), "Remove selected")
+	tapButton(t, w.Canvas().Overlays().Top(), "Remove")
+	driver.until(t, "empty add-on list after offline removal", func() bool {
+		_, ok := findControl(w.Content(), func(l *widget.Label) bool { return l.Text == "No catalog add-ons found." })
+		return ok
+	})
+	if _, err := os.Stat(filepath.Join(addonsDir, "ElvUI")); !os.IsNotExist(err) {
+		t.Fatalf("add-on folder remained after removal: %v", err)
+	}
 }

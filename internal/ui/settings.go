@@ -68,8 +68,10 @@ func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manage
 		}
 		dialog.ShowInformation(tr("Added to Applications"), tr("Find Ebonhold Linux Launcher in your app menu. Keep the launcher file in its current folder."), w)
 	})
+	versionLabel := widget.NewLabel(tr("Launcher version: %s", launcher.BuildVersion()))
+	versionLabel.Importance = widget.LowImportance
 	launch.Add(widget.NewSeparator())
-	launch.Add(container.NewHBox(addShortcut))
+	launch.Add(container.NewBorder(nil, nil, addShortcut, container.NewCenter(versionLabel)))
 	gameOptions := container.NewVBox(
 		container.New(layout.NewFormLayout(), widget.NewLabel(tr("Game language")), gameLanguage),
 		manageHD,
