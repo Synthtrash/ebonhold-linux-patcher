@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
         with:
           go-version-file: go.mod
@@ -23,6 +25,8 @@ jobs:
         run: go test -tags no_emoji ./...
       - name: Test Wayland backend
         run: go test -tags no_emoji,wayland ./...
+      - name: Race check launcher package
+        run: go test -race ./internal/launcher
       - run: go vet -tags no_emoji ./...
       - run: go vet -tags no_emoji,wayland ./...
       - name: Check profile isolation with Lean 4

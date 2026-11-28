@@ -15,6 +15,10 @@ if [[ ! $version =~ ^[a-zA-Z0-9][a-zA-Z0-9.+-]*$ ]]; then
   printf 'Invalid launcher version: %s\n' "$version" >&2
   exit 2
 fi
+if [[ ${REQUIRE_RELEASE_SIGNATURE:-0} == 1 && -z ${RELEASE_SIGNING_KEY:-} ]]; then
+  printf 'RELEASE_SIGNING_KEY is required when REQUIRE_RELEASE_SIGNATURE=1\n' >&2
+  exit 1
+fi
 mkdir -p -- "$dist_dir"
 dist_dir=$(cd -- "$dist_dir" && pwd)
 
@@ -24,6 +28,16 @@ staging=$(mktemp -d)
 trap 'rm -rf -- "$staging"' EXIT
 build_tags=(no_emoji no_emoji,wayland)
 ldflags="-s -w -buildid= -X github.com/synthtrash/ebonhold-linux-patcher/internal/launcher.buildVersion=$version"
+if [[ -n ${RELEASE_PUBLIC_KEY:-} ]]; then
+  if [[ ! $RELEASE_PUBLIC_KEY =~ ^[A-Za-z0-9+/=]+$ ]]; then
+    printf 'Invalid RELEASE_PUBLIC_KEY format\n' >&2
+    exit 2
+  fi
+  ldflags+=" -X github.com/synthtrash/ebonhold-linux-patcher/internal/launcher.releasePublicKeyB64=$RELEASE_PUBLIC_KEY"
+fi
+if [[ -n ${RELEASE_SIGNING_KEY:-} ]]; then
+  go build -trimpath -o "$staging/sign-release" ./cmd/sign-release
+fi
 
 notice() {
   printf '=== %s ===\n\n' "$1"
@@ -80,6 +94,11 @@ for tags in "${build_tags[@]}"; do
     -C "$dist_dir" -cf - "$binary" -C "$repo_root" LICENSE \
     -C "$staging" THIRD-PARTY-NOTICES.txt | gzip -n > "$dist_dir/$archive"
   (cd "$dist_dir" && sha256sum "$archive" > "$archive.sha256" && sha256sum --check "$archive.sha256")
+  if [[ -n ${RELEASE_SIGNING_KEY:-} ]]; then
+    "$staging/sign-release" sign "$version" "$dist_dir/$archive"
+    verify_pub=${RELEASE_PUBLIC_KEY:-$("$staging/sign-release" pubkey)}
+    "$staging/sign-release" verify "$verify_pub" "$version" "$dist_dir/$archive" "$dist_dir/$archive.sig"
+  fi
   expected=$(printf '%s\n' "$binary" LICENSE THIRD-PARTY-NOTICES.txt)
   [[ $(tar -tzf "$dist_dir/$archive") == "$expected" ]]
 done
