@@ -10,6 +10,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"github.com/synthtrash/ebonhold-linux-patcher/internal/launcher"
@@ -58,8 +59,8 @@ func newNewsView(ctx context.Context, tr translate, fetch func(context.Context) 
 			previewChanged()
 		}
 	}
-	entries := container.NewVBox()
-	scroll := container.NewVScroll(entries)
+	entries := container.New(layout.NewCustomPaddedVBoxLayout(10))
+	scroll := container.NewVScroll(container.New(layout.NewCustomPaddedLayout(6, 4, 0, theme.ScrollBarSize()*2), entries))
 	refresh := widget.NewButtonWithIcon(tr("Refresh"), theme.ViewRefreshIcon(), nil)
 	refresh.OnTapped = func() {
 		if refresh.Disabled() || ctx.Err() != nil {
@@ -100,13 +101,23 @@ func newNewsView(ctx context.Context, tr translate, fetch func(context.Context) 
 					date := string(article.Date.AppendFormat(dayMonth, " 2006"))
 					dateLabel := widget.NewLabel(date)
 					dateLabel.Importance = widget.LowImportance
-					row := container.NewVBox(container.NewBorder(nil, nil, nil, dateLabel, headline))
+					row := container.New(layout.NewCustomPaddedVBoxLayout(4))
+					if i == 0 {
+						eyebrow := canvas.NewText(tr("LATEST POST"), hexColor(colorBlue))
+						eyebrow.TextSize = 11
+						eyebrow.TextStyle.Bold = true
+						row.Add(container.NewBorder(nil, nil, container.NewCenter(eyebrow), flushText(dateLabel)))
+						row.Add(flushText(headline))
+					} else {
+						row.Add(container.NewBorder(nil, nil, nil, flushText(dateLabel), flushText(headline)))
+					}
 					if article.Description != "" {
 						description := widget.NewLabel(article.Description)
 						description.Wrapping = fyne.TextWrapWord
-						row.Add(description)
+						description.Importance = widget.LowImportance
+						row.Add(flushText(description))
 					}
-					entries.Objects = append(entries.Objects, widget.NewSeparator(), row)
+					entries.Objects = append(entries.Objects, newsPostCard(row, i == 0))
 					if i < 2 {
 						compact := widget.NewHyperlinkWithStyle(article.Title, &link, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 						compact.Truncation = fyne.TextTruncateEllipsis
@@ -163,4 +174,21 @@ func newNewsView(ctx context.Context, tr translate, fetch func(context.Context) 
 	underlines[0].FillColor = accent
 	tab = container.NewBorder(container.NewVBox(tabs, widget.NewSeparator()), nil, nil, nil, page)
 	return tab, previewPanel, refresh.OnTapped
+}
+
+func newsPostCard(content fyne.CanvasObject, featured bool) fyne.CanvasObject {
+	bg := canvas.NewRectangle(color.NRGBA{R: 12, G: 24, B: 38, A: 235})
+	bg.StrokeColor = hexColor(colorBorder)
+	bg.StrokeWidth = 1
+	bg.CornerRadius = 8
+	if !featured {
+		return container.NewStack(bg, container.New(layout.NewCustomPaddedLayout(10, 10, 14, 14), content))
+	}
+	bg.FillColor = color.NRGBA{R: 20, G: 41, B: 64, A: 245}
+	bg.StrokeColor = color.NRGBA{R: 145, G: 220, B: 255, A: 115}
+	accent := canvas.NewRectangle(hexColor(colorBlue))
+	accent.SetMinSize(fyne.NewSize(3, 16))
+	accent.CornerRadius = 1.5
+	inner := container.NewBorder(nil, nil, container.New(layout.NewCustomPaddedLayout(2, 2, 0, 10), accent), nil, content)
+	return container.NewStack(bg, container.New(layout.NewCustomPaddedLayout(12, 12, 12, 14), inner))
 }

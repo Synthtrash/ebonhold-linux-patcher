@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/color"
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/widget"
@@ -48,8 +50,38 @@ func (u *launcherUI) buildUpdateView() fyne.CanvasObject {
 				u.updateError, u.selectedRoot(), u.updateResult.Checked, u.updateResult.Downloaded, u.updateResult.Missing, u.updateResult.Mismatched))
 		}
 	})
-	u.technicalAction = container.NewHBox(u.technicalButton)
+	u.technicalButton.Importance = widget.LowImportance
+	u.technicalAction = container.NewVBox(widget.NewSeparator(), u.technicalButton)
 	u.technicalAction.Hide()
+
+	makeStatCol := func(label string, tint color.Color) (*canvas.Text, fyne.CanvasObject) {
+		num := canvas.NewText("0", tint)
+		num.TextSize = 18
+		num.TextStyle.Bold = true
+		caption := canvas.NewText(u.tr(label), hexColor(colorMuted))
+		caption.TextSize = 11
+		return num, container.New(layout.NewCustomPaddedVBoxLayout(2), num, caption)
+	}
+	var col1, col2, col3 fyne.CanvasObject
+	u.statCheckedNum, col1 = makeStatCol("Checked", hexColor(colorText))
+	u.statMissingNum, col2 = makeStatCol("Missing", hexColor(colorRed))
+	u.statIssuesNum, col3 = makeStatCol("Issues", hexColor(colorAmber))
+	hairline := func() fyne.CanvasObject {
+		r := canvas.NewRectangle(color.NRGBA{R: 48, G: 74, B: 99, A: 165})
+		r.SetMinSize(fyne.NewSize(1, 30))
+		return r
+	}
+	topRule := canvas.NewRectangle(color.NRGBA{R: 48, G: 74, B: 99, A: 150})
+	topRule.SetMinSize(fyne.NewSize(1, 1))
+	bottomRule := canvas.NewRectangle(color.NRGBA{R: 48, G: 74, B: 99, A: 150})
+	bottomRule.SetMinSize(fyne.NewSize(1, 1))
+	statRow := container.NewGridWithColumns(3,
+		col1,
+		container.NewBorder(nil, nil, container.New(layout.NewCustomPaddedLayout(0, 0, 0, 8), hairline()), nil, col2),
+		container.NewBorder(nil, nil, container.New(layout.NewCustomPaddedLayout(0, 0, 0, 8), hairline()), nil, col3),
+	)
+	u.activityStats = container.New(layout.NewCustomPaddedVBoxLayout(6), topRule, statRow, bottomRule)
+	u.activityStats.Hide()
 
 	u.updateFiles = newUpdateFilePane(u.w, u.tr, uiCard)
 	u.updateActivityButton = widget.NewButton(u.tr("Update files"), func() { u.updateFilesOnly(false) })
@@ -58,7 +90,7 @@ func (u *launcherUI) buildUpdateView() fyne.CanvasObject {
 	activityButtons := container.NewGridWithColumns(2, u.updateActivityButton, u.verifyActivityButton)
 
 	activityCard := uiCard(container.New(layout.NewCustomPaddedVBoxLayout(8),
-		flushText(u.activityHeading), u.activityNotice, u.activityProgress,
+		flushText(u.activityHeading), u.activityNotice, u.activityStats, u.activityProgress,
 		activityButtons, u.technicalAction,
 	))
 	activityColumn := container.NewVScroll(container.NewVBox(activityCard))
@@ -390,7 +422,9 @@ func (u *launcherUI) refreshUpdateUI() {
 	} else {
 		u.updateState.Show()
 	}
-	if waitingForSignIn {
+	redundantReady := canPlay && !ptrNeedsInstall && !u.updateInProgress && !u.updateHasRun &&
+		u.status.Text == u.tr("Client folder selected · ready to update or verify")
+	if waitingForSignIn || redundantReady {
 		u.statusRow.Hide()
 	} else {
 		u.statusRow.Show()
@@ -444,7 +478,10 @@ func (u *launcherUI) refreshUpdateUI() {
 	setEnabled(u.browse, !busy)
 	setEnabled(u.browseExecutable, !busy)
 	setEnabled(u.searchFolders, !busy)
-	setEnabled(u.homeGame, !busy)
+	setEnabled(u.homeProdBtn, !busy)
+	setEnabled(u.homePTRBtn, !busy)
+	u.syncHomeProfileButtons()
+	setEnabled(u.openFolderButton, clientReady && !busy)
 	setEnabled(u.settingsButton, !busy)
 	store := launcher.CredentialStore{Root: rootPath}
 	if rootPath != "" && store.HasSavedSignIn() {
@@ -504,7 +541,7 @@ func (u *launcherUI) refreshUpdateUI() {
 	case u.updateError != "" && len(u.updateResult.FailedFiles) == 0:
 		u.activityDescription.SetText(u.tr("Open Technical details on Update for the cause."))
 	case u.updateError != "":
-		u.activityDescription.SetText(u.homeDescription.Text)
+		u.activityDescription.SetText(u.tr("Select a file to inspect its cause."))
 	case u.updateHasRun:
 		text := u.status.Text
 		if !u.updateVerify && (u.updateResult.FilesUpdated || u.updateResult.RealmlistUpdated) {
@@ -520,6 +557,27 @@ func (u *launcherUI) refreshUpdateUI() {
 	}
 	if !u.updateInProgress {
 		u.activityNotice.Show()
+	}
+	if u.updateHasRun && !u.updateInProgress && u.updateResult.Checked > 0 {
+		u.statCheckedNum.Text = fmt.Sprint(u.updateResult.Checked)
+		u.statMissingNum.Text = fmt.Sprint(u.updateResult.Missing)
+		u.statIssuesNum.Text = fmt.Sprint(u.updateResult.Mismatched)
+		if u.updateResult.Missing == 0 {
+			u.statMissingNum.Color = hexColor(colorGreen)
+		} else {
+			u.statMissingNum.Color = hexColor(colorRed)
+		}
+		if u.updateResult.Mismatched == 0 {
+			u.statIssuesNum.Color = hexColor(colorGreen)
+		} else {
+			u.statIssuesNum.Color = hexColor(colorAmber)
+		}
+		u.statCheckedNum.Refresh()
+		u.statMissingNum.Refresh()
+		u.statIssuesNum.Refresh()
+		u.activityStats.Show()
+	} else {
+		u.activityStats.Hide()
 	}
 	if u.updateError != "" {
 		u.technicalAction.Show()

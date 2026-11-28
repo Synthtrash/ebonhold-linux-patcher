@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/color"
 	"path/filepath"
 	"strings"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
@@ -49,10 +51,14 @@ func (u *launcherUI) buildSetupView() fyne.CanvasObject {
 	u.setupSummaryManager.Wrapping = fyne.TextWrapBreak
 
 	u.stepHeaders = []*widget.Label{
-		widget.NewLabel("1  Game folder"),
-		widget.NewLabel(""),
-		widget.NewLabel(""),
+		widget.NewLabel(u.tr("Game folder")),
+		widget.NewLabel(u.tr("How to launch")),
+		widget.NewLabel(u.tr("Next steps")),
 	}
+	u.stepCircles = make([]*canvas.Circle, 3)
+	u.stepHalos = make([]*canvas.Circle, 3)
+	u.stepNumbers = make([]*canvas.Text, 3)
+	u.stepRails = make([]*canvas.Rectangle, 2)
 
 	folderHint := widget.NewLabel(u.tr("Choose the Ebonhold folder. It contains Wow.exe and a folder named Data."))
 	folderHint.Wrapping = fyne.TextWrapWord
@@ -75,7 +81,17 @@ func (u *launcherUI) buildSetupView() fyne.CanvasObject {
 		button := widget.NewButton(u.managerNames[manager], func() { u.setManager(manager) })
 		u.managerButtons[manager] = button
 		if manager != "" {
-			managerOptions = append(managerOptions, button)
+			dot := canvas.NewCircle(color.Transparent)
+			dot.StrokeColor = hexColor(colorBorder)
+			dot.StrokeWidth = 1.5
+			u.managerDots[manager] = dot
+			dotWrap := container.NewGridWrap(fyne.NewSquareSize(8), dot)
+			tile := container.NewStack(
+				button,
+				container.New(layout.NewCustomPaddedLayout(0, 0, 0, 12),
+					container.NewBorder(nil, nil, nil, container.NewCenter(dotWrap))),
+			)
+			managerOptions = append(managerOptions, tile)
 		}
 	}
 	u.targetButton = widget.NewButton("", u.editLaunchTarget)
@@ -129,12 +145,34 @@ func (u *launcherUI) buildSetupView() fyne.CanvasObject {
 	u.setupNext = widget.NewButton(u.tr("Continue"), u.onSetupNext)
 	u.setupNext.Importance = widget.HighImportance
 
-	setupStepBar := container.NewGridWithColumns(3, flushText(u.stepHeaders[0]), flushText(u.stepHeaders[1]), flushText(u.stepHeaders[2]))
+	stepNodes := make([]fyne.CanvasObject, 3)
+	for i := range 3 {
+		halo := canvas.NewCircle(color.Transparent)
+		circle := canvas.NewCircle(hexColor(colorCard))
+		circle.StrokeColor = hexColor(colorBorder)
+		circle.StrokeWidth = 1.5
+		num := canvas.NewText(fmt.Sprint(i+1), hexColor(colorMuted))
+		num.TextSize = 12
+		num.TextStyle.Bold = true
+		num.Alignment = fyne.TextAlignCenter
+		u.stepHalos[i] = halo
+		u.stepCircles[i] = circle
+		u.stepNumbers[i] = num
+		node := container.New(setupStepNodeLayout{}, halo, circle, num)
+		stepNodes[i] = container.NewHBox(node, flushText(u.stepHeaders[i]))
+	}
+	for i := range 2 {
+		rail := canvas.NewRectangle(hexColor(colorBorder))
+		rail.SetMinSize(fyne.NewSize(24, 2))
+		u.stepRails[i] = rail
+	}
+	setupStepBar := container.New(setupStepperLayout{},
+		stepNodes[0], u.stepRails[0], stepNodes[1], u.stepRails[1], stepNodes[2],
+	)
 	setupFooter := container.NewBorder(nil, nil, u.setupBack, container.NewHBox(u.newTroubleshootButton(), u.setupNext), u.setupNotice)
-	setupColumn := container.New(layout.NewCustomPaddedVBoxLayout(8),
+	setupColumn := container.New(layout.NewCustomPaddedVBoxLayout(10),
 		headingText(u.tr("Set up your game client"), theme.TextSize()+10),
 		setupStepBar,
-		widget.NewSeparator(),
 		uiCard(u.setupPanel),
 	)
 	u.setupScroll = container.NewVScroll(container.New(centeredSetupColumn{}, setupColumn))
@@ -575,16 +613,65 @@ func (u *launcherUI) refreshSetup() {
 		}
 		setEnabled(button, !busy)
 		button.Refresh()
+		if dot, ok := u.managerDots[manager]; ok {
+			if u.installedManagers[manager] {
+				if manager == key {
+					dot.FillColor = hexColor(colorBG)
+					dot.StrokeColor = hexColor(colorBG)
+				} else {
+					dot.FillColor = hexColor(colorGreen)
+					dot.StrokeColor = hexColor(colorGreen)
+				}
+			} else {
+				dot.FillColor = color.Transparent
+				if manager == key {
+					dot.StrokeColor = hexColor(colorBG)
+				} else {
+					dot.StrokeColor = hexColor(colorBorder)
+				}
+			}
+			dot.Refresh()
+		}
 	}
 	stepNames := []string{u.tr("Game folder"), u.tr("How to launch"), u.tr("Next steps")}
 	for i, label := range u.stepHeaders {
-		text := fmt.Sprintf("%d  %s", i+1, stepNames[i])
-		if u.setupStep > i+1 {
-			text = "✓  " + stepNames[i]
-		}
-		label.SetText(text)
+		label.SetText(stepNames[i])
 		label.TextStyle = fyne.TextStyle{Bold: u.setupStep == i+1}
+		switch {
+		case u.setupStep > i+1:
+			label.Importance = widget.SuccessImportance
+			u.stepHalos[i].FillColor = color.Transparent
+			u.stepCircles[i].FillColor = color.NRGBA{R: 18, G: 51, B: 40, A: 255}
+			u.stepCircles[i].StrokeColor = hexColor(colorGreen)
+			u.stepNumbers[i].Text = "✓"
+			u.stepNumbers[i].Color = hexColor(colorGreen)
+		case u.setupStep == i+1:
+			label.Importance = widget.HighImportance
+			u.stepHalos[i].FillColor = color.NRGBA{R: 145, G: 220, B: 255, A: 55}
+			u.stepCircles[i].FillColor = color.NRGBA{R: 22, G: 55, B: 82, A: 255}
+			u.stepCircles[i].StrokeColor = hexColor(colorBlue)
+			u.stepNumbers[i].Text = fmt.Sprint(i + 1)
+			u.stepNumbers[i].Color = hexColor(colorBlue)
+		default:
+			label.Importance = widget.LowImportance
+			u.stepHalos[i].FillColor = color.Transparent
+			u.stepCircles[i].FillColor = hexColor(colorCard)
+			u.stepCircles[i].StrokeColor = hexColor(colorBorder)
+			u.stepNumbers[i].Text = fmt.Sprint(i + 1)
+			u.stepNumbers[i].Color = hexColor(colorMuted)
+		}
 		label.Refresh()
+		u.stepHalos[i].Refresh()
+		u.stepCircles[i].Refresh()
+		u.stepNumbers[i].Refresh()
+	}
+	for i, rail := range u.stepRails {
+		if u.setupStep > i+1 {
+			rail.FillColor = color.NRGBA{R: 63, G: 138, B: 101, A: 230}
+		} else {
+			rail.FillColor = hexColor(colorBorder)
+		}
+		rail.Refresh()
 	}
 	u.setupPanel.Objects = []fyne.CanvasObject{u.setupScreens[u.setupStep]}
 	u.setupPanel.Refresh()
@@ -641,4 +728,51 @@ func (u *launcherUI) refreshSetup() {
 	if u.setupView != nil {
 		u.setupView.Refresh()
 	}
+}
+
+type setupStepNodeLayout struct{}
+
+func (setupStepNodeLayout) MinSize([]fyne.CanvasObject) fyne.Size {
+	return fyne.NewSquareSize(30)
+}
+
+func (setupStepNodeLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	halo, circle, num := objects[0], objects[1], objects[2]
+	cx, cy := size.Width/2, size.Height/2
+	const haloSize, circleSize = 30, 22
+	halo.Move(fyne.NewPos(cx-haloSize/2, cy-haloSize/2))
+	halo.Resize(fyne.NewSquareSize(haloSize))
+	circle.Move(fyne.NewPos(cx-circleSize/2, cy-circleSize/2))
+	circle.Resize(fyne.NewSquareSize(circleSize))
+	numMin := num.MinSize()
+	num.Move(fyne.NewPos(cx-numMin.Width/2, cy-numMin.Height/2))
+	num.Resize(numMin)
+}
+
+type setupStepperLayout struct{}
+
+func (setupStepperLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	s0, s1, s2 := objects[0].MinSize(), objects[2].MinSize(), objects[4].MinSize()
+	return fyne.NewSize(s0.Width+s1.Width+s2.Width+48, max(s0.Height, s1.Height, s2.Height))
+}
+
+func (setupStepperLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	s0, r0, s1, r1, s2 := objects[0], objects[1], objects[2], objects[3], objects[4]
+	m0, m1, m2 := s0.MinSize(), s1.MinSize(), s2.MinSize()
+	gap := float32(10)
+	railAvail := max(float32(0), size.Width-m0.Width-m1.Width-m2.Width-4*gap)
+	railW := railAvail / 2
+
+	x := float32(0)
+	place := func(obj fyne.CanvasObject, w, h float32) {
+		obj.Move(fyne.NewPos(x, (size.Height-h)/2))
+		obj.Resize(fyne.NewSize(w, h))
+		x += w + gap
+	}
+	place(s0, m0.Width, m0.Height)
+	place(r0, railW, 2)
+	place(s1, m1.Width, m1.Height)
+	place(r1, railW, 2)
+	s2.Move(fyne.NewPos(size.Width-m2.Width, (size.Height-m2.Height)/2))
+	s2.Resize(m2)
 }

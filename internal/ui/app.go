@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"image/color"
 	"math"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -96,8 +95,16 @@ func hexColor(s string) color.Color {
 }
 
 func uiCard(content fyne.CanvasObject) fyne.CanvasObject {
-	background := canvas.NewRectangle(hexColor(colorCard))
+	background := canvas.NewRectangle(color.NRGBA{R: 16, G: 32, B: 50, A: 242})
 	background.StrokeColor = hexColor(colorBorder)
+	background.StrokeWidth = 1
+	background.CornerRadius = 10
+	return container.NewStack(background, container.New(layout.NewCustomPaddedLayout(12, 12, 14, 14), content))
+}
+
+func uiGlassCard(content fyne.CanvasObject) fyne.CanvasObject {
+	background := canvas.NewRectangle(color.NRGBA{R: 11, G: 23, B: 37, A: 214})
+	background.StrokeColor = color.NRGBA{R: 145, G: 220, B: 255, A: 64}
 	background.StrokeWidth = 1
 	background.CornerRadius = 10
 	return container.NewStack(background, container.New(layout.NewCustomPaddedLayout(12, 12, 14, 14), content))
@@ -294,6 +301,7 @@ type launcherUI struct {
 	addonSelected     map[int64]bool
 	addonInspected    int
 	detectedManager   string
+	installedManagers map[string]bool
 	setupStep         int
 	reviewFolderReady bool
 	reviewLaunchReady bool
@@ -303,15 +311,19 @@ type launcherUI struct {
 	managerChoices []string
 
 	// Core shared controls
-	root            *widget.Entry
-	game, homeGame  *widget.Select
-	status          *widget.Label
-	statusRow       *fyne.Container
-	profileHint     *widget.Label
-	setupNotice     *widget.Label
-	serverStatus    *widget.Label
-	serverStatusDot *canvas.Circle
-	header          *fyne.Container
+	root             *widget.Entry
+	game             *widget.Select
+	homeProdBtn      *widget.Button
+	homePTRBtn       *widget.Button
+	status           *widget.Label
+	statusRow        *fyne.Container
+	profileHint      *widget.Label
+	setupNotice      *widget.Label
+	serverStatus     *widget.Label
+	serverStatusDot  *canvas.Circle
+	serverStatusHalo *canvas.Circle
+	serverStatusRule *canvas.Rectangle
+	header           *fyne.Container
 	content         *fyne.Container
 	screenStack     *fyne.Container
 	screenViews     map[string]fyne.CanvasObject
@@ -320,29 +332,31 @@ type launcherUI struct {
 	copyActivity    *widget.Label
 	copyProgress    *widget.ProgressBarInfinite
 	cancelCopyBtn   *widget.Button
-	copyBanner      *fyne.Container
-	releaseBanner   *fyne.Container
-	releaseLabel    *widget.Label
-	releaseLink     *widget.Hyperlink
+	copyBanner       *fyne.Container
+	releaseBanner    *fyne.Container
+	releaseLabel     *widget.Label
+	releaseLink      *widget.Hyperlink
+	availableRelease *launcher.ReleaseInfo
 
 	// Home view controls
-	homeScroll        *container.Scroll
-	updateState       *canvas.Text
-	homeHeading       *widget.Label
-	homeDescription   *widget.Label
+	homeScroll         *container.Scroll
+	updateState        *canvas.Text
+	homeHeading        *widget.Label
+	homeDescription    *widget.Label
 	homeDescriptionRow *fyne.Container
-	launchSummary     *widget.Label
-	homeAddonStatus   *widget.Label
-	fileActions       *fyne.Container
-	launchRow         *fyne.Container
-	playButton        *widget.Button
-	updateBtn         *widget.Button
-	verifyBtn         *widget.Button
-	signInButton      *widget.Button
-	signOutButton     *widget.Button
-	settingsButton    *widget.Button
-	launchSetupButton *widget.Button
-	loadNews          func()
+	launchSummary      *widget.Label
+	homeAddonStatus    *widget.Label
+	fileActions        *fyne.Container
+	launchRow          *fyne.Container
+	playButton         *widget.Button
+	updateBtn          *widget.Button
+	verifyBtn          *widget.Button
+	signInButton       *widget.Button
+	signOutButton      *widget.Button
+	settingsButton     *widget.Button
+	launchSetupButton  *widget.Button
+	openFolderButton   *widget.Button
+	loadNews           func()
 
 	// Update view controls
 	updateFiles          *updateFilePane
@@ -350,6 +364,10 @@ type launcherUI struct {
 	activityRealm        *widget.Label
 	activityDescription  *widget.Label
 	activityNotice       *fyne.Container
+	activityStats        *fyne.Container
+	statCheckedNum       *canvas.Text
+	statMissingNum       *canvas.Text
+	statIssuesNum        *canvas.Text
 	progressText         *widget.Label
 	progress             *widget.ProgressBar
 	cancelUpdateBtn      *widget.Button
@@ -385,7 +403,12 @@ type launcherUI struct {
 	preset              *widget.Entry
 	advanced            *widget.Accordion
 	managerButtons      map[string]*widget.Button
+	managerDots         map[string]*canvas.Circle
 	stepHeaders         []*widget.Label
+	stepCircles         []*canvas.Circle
+	stepHalos           []*canvas.Circle
+	stepNumbers         []*canvas.Text
+	stepRails           []*canvas.Rectangle
 	setupScreens        map[int]fyne.CanvasObject
 
 	// Add-ons view controls
@@ -420,11 +443,12 @@ func renderWindow(w fyne.Window, api launcher.API, launcherPath string, prefsSto
 		windowCtx:       ctx,
 		cancelWindow:    cancel,
 		prefs:           prefs,
-		addonSelected:   make(map[int64]bool),
-		addonInspected:  -1,
-		detectedManager: tr("Detecting installed game managers…"),
-		setupStep:       1,
-		gameChoices:     []string{tr("Production realm"), tr("Public test realm (PTR)")},
+		addonSelected:     make(map[int64]bool),
+		addonInspected:    -1,
+		detectedManager:   tr("Detecting installed game managers…"),
+		installedManagers: make(map[string]bool),
+		setupStep:         1,
+		gameChoices:       []string{tr("Production realm"), tr("Public test realm (PTR)")},
 		managerNames: map[string]string{
 			"":                tr("Start the game myself"),
 			"steam":           "Steam",
@@ -434,6 +458,7 @@ func renderWindow(w fyne.Window, api launcher.API, launcherPath string, prefsSto
 		},
 		managerChoices: []string{"steam", "lutris", "bottles-native", "bottles-flatpak", ""},
 		managerButtons: make(map[string]*widget.Button),
+		managerDots:    make(map[string]*canvas.Circle),
 		navIndicators:  make(map[string]*canvas.Rectangle),
 	}
 	w.SetOnClosed(u.cancelWindow)
@@ -524,9 +549,16 @@ func (u *launcherUI) initSharedControls(notice string) {
 	u.serverStatus = widget.NewLabel(u.tr("Checking shared server status…"))
 	u.serverStatus.Truncation = fyne.TextTruncateEllipsis
 	u.serverStatusDot = canvas.NewCircle(hexColor(colorAmber))
+	u.serverStatusHalo = canvas.NewCircle(statusHaloColor(hexColor(colorAmber)))
+	u.serverStatusRule = canvas.NewRectangle(color.NRGBA{R: 48, G: 74, B: 99, A: 170})
 
 	u.root.OnChanged = u.onRootChanged
 	u.game.OnChanged = u.onGameChanged
+}
+
+func statusHaloColor(tint color.Color) color.Color {
+	r, g, b, _ := tint.RGBA()
+	return color.NRGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8), A: 58}
 }
 
 func (u *launcherUI) buildTopBar(screenInset float32) fyne.CanvasObject {
@@ -544,8 +576,9 @@ func (u *launcherUI) buildTopBar(screenInset float32) fyne.CanvasObject {
 	brandLogo.FillMode = canvas.ImageFillContain
 	brandLogo.SetMinSize(fyne.NewSquareSize(56))
 	logoFrame := canvas.NewRectangle(hexColor(colorCard))
-	logoFrame.StrokeColor = hexColor(colorBorder)
+	logoFrame.StrokeColor = color.NRGBA{R: 145, G: 220, B: 255, A: 85}
 	logoFrame.StrokeWidth = 1
+	logoFrame.CornerRadius = 8
 	brandTile := container.NewStack(logoFrame, container.New(layout.NewCustomPaddedLayout(2, 2, 2, 2), brandLogo))
 	brandSubtitle := widget.NewLabel(u.tr("Linux · %s", launcher.BuildVersion()))
 	brandSubtitle.Importance = widget.LowImportance
@@ -565,7 +598,7 @@ func (u *launcherUI) buildTopBar(screenInset float32) fyne.CanvasObject {
 	)
 	// Balance the underline and its gap so the tab labels share the header's centerline.
 	nav := container.New(layout.NewCustomPaddedLayout(underlineHeight+theme.Padding(), 0, 0, 0), navigation)
-	u.header = container.New(headerLayout{status: u.serverStatus, brandWidth: brandWidth}, brand, nav, u.serverStatusDot, u.serverStatus)
+	u.header = container.New(headerLayout{status: u.serverStatus, brandWidth: brandWidth}, brand, nav, u.serverStatusRule, u.serverStatusHalo, u.serverStatusDot, u.serverStatus)
 	bar := container.New(layout.NewCustomPaddedLayout(8, 8, screenInset, screenInset), u.header)
 	rule := canvas.NewRectangle(hexColor(colorBorder))
 	rule.SetMinSize(fyne.NewSize(1, 1))
@@ -599,6 +632,12 @@ func (u *launcherUI) buildBanners(screenInset float32) {
 	u.releaseLabel = widget.NewLabel("")
 	u.releaseLabel.Importance = widget.LowImportance
 	u.releaseLink = widget.NewHyperlink(u.tr("Download"), nil)
+	openUpdate := widget.NewButton(u.tr("Update…"), func() {
+		if u.availableRelease != nil {
+			u.showLauncherUpdateDialog(*u.availableRelease)
+		}
+	})
+	openUpdate.Importance = widget.HighImportance
 	dismiss := widget.NewButton(u.tr("Dismiss"), func() {
 		u.releaseBanner.Hide()
 		if u.content != nil {
@@ -611,8 +650,8 @@ func (u *launcherUI) buildBanners(screenInset float32) {
 	u.releaseBanner = container.NewStack(
 		canvas.NewRectangle(hexColor(colorCard)),
 		container.NewBorder(nil, releaseRule, nil, nil,
-			container.New(layout.NewCustomPaddedLayout(2, 2, screenInset, screenInset),
-				container.NewBorder(nil, nil, u.releaseLabel, container.NewHBox(container.NewCenter(u.releaseLink), dismiss)))),
+			container.New(layout.NewCustomPaddedLayout(4, 4, screenInset, screenInset),
+				container.NewBorder(nil, nil, u.releaseLabel, container.NewHBox(openUpdate, container.NewCenter(u.releaseLink), dismiss)))),
 	)
 	u.releaseBanner.Hide()
 }
@@ -634,12 +673,23 @@ func (u *launcherUI) startBackgroundWorkers(statusTicks <-chan time.Time) {
 			return
 		}
 		var names []string
+		detected := make(map[string]bool)
 		for _, manager := range managers {
 			if manager.Installed {
 				names = append(names, manager.Name)
+				switch manager.Name {
+				case "Steam":
+					detected["steam"] = true
+				case "Lutris":
+					detected["lutris"] = true
+				case "Bottles":
+					detected["bottles-native"] = true
+					detected["bottles-flatpak"] = true
+				}
 			}
 		}
 		u.post(func() {
+			u.installedManagers = detected
 			if len(names) == 0 {
 				u.detectedManager = u.tr("No launch apps detected.")
 				u.managerInstall.Show()
@@ -653,20 +703,16 @@ func (u *launcherUI) startBackgroundWorkers(statusTicks <-chan time.Time) {
 		if checkLauncherRelease == nil {
 			return
 		}
-		info, ok := checkLauncherRelease(u.windowCtx, launcher.BuildVersion())
+		info, ok := checkLauncherRelease(u.windowCtx, launcher.BuildVersion(), nativeWayland)
 		if !ok || u.windowCtx.Err() != nil {
 			return
 		}
-		parsed, err := url.Parse(info.URL)
-		if err != nil {
-			return
-		}
 		u.post(func() {
-			u.releaseLabel.SetText(u.tr("Launcher %s is available.", info.Version))
-			u.releaseLink.SetURL(parsed)
-			u.releaseBanner.Show()
-			if u.content != nil {
-				u.content.Refresh()
+			u.availableRelease = &info
+			if u.w.Canvas().Overlays().Top() == nil {
+				u.showLauncherUpdateDialog(info)
+			} else {
+				u.showReleaseBanner(info)
 			}
 		})
 	}()
@@ -730,6 +776,10 @@ func (u *launcherUI) setServerStatus(text string, tint color.Color) {
 	u.serverStatus.SetText(text)
 	u.serverStatusDot.FillColor = tint
 	u.serverStatusDot.Refresh()
+	if u.serverStatusHalo != nil {
+		u.serverStatusHalo.FillColor = statusHaloColor(tint)
+		u.serverStatusHalo.Refresh()
+	}
 	if u.header != nil {
 		u.header.Refresh()
 	}
@@ -815,9 +865,6 @@ func (u *launcherUI) onRootChanged(s string) {
 }
 
 func (u *launcherUI) onGameChanged(s string) {
-	if u.homeGame != nil && u.homeGame.Selected != s {
-		u.homeGame.SetSelected(s)
-	}
 	newSlug := "roguelike-prod"
 	if s == u.gameChoices[1] {
 		newSlug = "roguelike"
@@ -827,6 +874,7 @@ func (u *launcherUI) onGameChanged(s string) {
 	u.prefs.GameSlug = newSlug
 	newRoot := u.prefs.RootForProfile(newSlug)
 	u.mu.Unlock()
+	u.syncHomeProfileButtons()
 	if changed {
 		u.resetUpdate()
 	}
