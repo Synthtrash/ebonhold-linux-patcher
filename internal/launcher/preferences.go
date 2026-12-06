@@ -50,6 +50,7 @@ type GameSettings struct {
 	HDCharacters     bool   `json:"hd_characters,omitempty"`
 	HDCreatures      bool   `json:"hd_creatures,omitempty"`
 	UpdateBeforePlay bool   `json:"update_before_play,omitempty"`
+	AutoLogin        bool   `json:"auto_login,omitempty"`
 	BottlesFlags     string `json:"bottles_flags,omitempty"`
 }
 

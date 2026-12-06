@@ -20,6 +20,7 @@ const legacyPasswordFile = "credentials.json"
 const tokenFile = ".updaterToken"
 
 const RememberPasswordWarning = "Your password is encrypted with a key kept outside the game folder. Apps running as you or anyone with both files can still read it. Leave this off on shared computers."
+const AutoLoginWarning = "Uses your remembered launcher sign-in to log into WoW automatically. Command-line arguments can be visible to other processes on Linux — leave this off on shared PCs."
 
 func (s *CredentialStore) Token() (string, error) {
 	install, err := openInstallation(s.Root)
@@ -36,6 +37,24 @@ func (s *CredentialStore) Token() (string, error) {
 	}
 	defer dir.Close()
 	return readToken(dir)
+}
+
+// SavedLogin returns the remembered credentials for this game folder, if any.
+func (s *CredentialStore) SavedLogin() (LoginCredentials, error) {
+	install, err := openInstallation(s.Root)
+	if errors.Is(err, os.ErrNotExist) {
+		return LoginCredentials{}, nil
+	}
+	if err != nil {
+		return LoginCredentials{}, err
+	}
+	defer install.Close()
+	dir, err := openUpdateDir(install, ".", unix.O_PATH, false)
+	if err != nil {
+		return LoginCredentials{}, err
+	}
+	defer dir.Close()
+	return readSavedLogin(install, dir)
 }
 
 // HasSavedSignIn checks whether there are local credentials to clear, even if
