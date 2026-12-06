@@ -124,9 +124,10 @@ type AddonDownload struct {
 }
 
 type LoginCredentials struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-	Remember bool   `json:"-"`
+	Username  string `json:"username"`
+	Password  string `json:"password"`
+	Remember  bool   `json:"-"`
+	AutoLogin bool   `json:"-"`
 }
 
 type LoginPrompt interface {
@@ -157,6 +158,7 @@ type Authenticator struct {
 	Prompt   LoginPrompt
 	ReadOnly bool
 	Warning  string
+	OnSignIn func(remembered, autoLogin bool)
 }
 
 type UpdateOptions struct {

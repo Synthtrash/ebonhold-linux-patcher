@@ -199,14 +199,14 @@ func (u *launcherUI) syncHomeProfileButtons() {
 	}
 }
 
-func (u *launcherUI) credentialRootForDiscovery() (string, bool) {
+func (u *launcherUI) credentialRootForDiscovery() (string, string, bool) {
 	if active, err := u.clientRoot(); err == nil {
-		return active, true
+		return active, u.selectedGame(), true
 	}
 	u.mu.Lock()
 	prefs := u.prefs
 	u.mu.Unlock()
-	var fallback string
+	var fallback, fallbackSlug string
 	for _, slug := range prefs.ProfileSlugs() {
 		raw := strings.TrimSpace(prefs.RootForProfile(slug))
 		if raw == "" {
@@ -221,20 +221,21 @@ func (u *launcherUI) credentialRootForDiscovery() (string, bool) {
 			continue
 		}
 		if (&launcher.CredentialStore{Root: abs}).HasSavedSignIn() {
-			return abs, false
+			return abs, slug, false
 		}
 		if fallback == "" {
 			fallback = abs
+			fallbackSlug = slug
 		}
 	}
-	return fallback, false
+	return fallback, fallbackSlug, false
 }
 
 func (u *launcherUI) onRefreshRealmsTapped() {
 	if u.gameActionBusy() {
 		return
 	}
-	credRoot, usingActive := u.credentialRootForDiscovery()
+	credRoot, credProfile, usingActive := u.credentialRootForDiscovery()
 	if credRoot == "" {
 		u.showErr(u.tr("Choose a client folder"), errors.New(u.tr("Choose a game folder first to sign in and check realms.")))
 		return
@@ -243,7 +244,7 @@ func (u *launcherUI) onRefreshRealmsTapped() {
 	u.status.SetText(u.tr("Checking available realms…"))
 	u.refreshSetup()
 	u.async(func(ctx context.Context) {
-		auth := u.newAuthenticator(credRoot, false)
+		auth := u.newAuthenticator(credProfile, credRoot, false)
 		_, manifest, err := auth.Authenticate(ctx, false)
 		if ctx.Err() != nil {
 			return
@@ -290,11 +291,12 @@ func (u *launcherUI) onSignInTapped() {
 	}
 	u.mu.Lock()
 	target := u.statusTarget
+	profile := u.prefs.GameSlug
 	u.mu.Unlock()
 	u.signingIn = true
 	u.refreshSetup()
 	u.async(func(ctx context.Context) {
-		auth := u.newAuthenticator(rootPath, false)
+		auth := u.newAuthenticator(profile, rootPath, false)
 		_, manifest, err := auth.Authenticate(ctx, false)
 		if ctx.Err() != nil {
 			return
@@ -339,6 +341,7 @@ func (u *launcherUI) onSignOutTapped() {
 		if !ok || u.gameActionBusy() {
 			return
 		}
+		profile := u.selectedGame()
 		u.signingIn = true
 		u.refreshSetup()
 		u.async(func(ctx context.Context) {
@@ -348,6 +351,19 @@ func (u *launcherUI) onSignOutTapped() {
 			}
 			u.post(func() {
 				u.signingIn = false
+				if err == nil {
+					u.mu.Lock()
+					current := u.prefs.GameSettingsForProfile(profile)
+					clearedAutoLogin := current.AutoLogin
+					if clearedAutoLogin {
+						current.AutoLogin = false
+						u.prefs.SetGameSettingsForProfile(profile, current)
+					}
+					u.mu.Unlock()
+					if clearedAutoLogin {
+						u.save()
+					}
+				}
 				u.clientTargetChanged()
 				if err != nil {
 					u.showDetails(u.tr("Could not sign out"), err.Error())
@@ -371,7 +387,8 @@ func (u *launcherUI) onSettingsTapped() {
 	u.mu.Unlock()
 	before := original.GameSettingsForProfile(profile)
 	addToApplications := func() error { return launcher.InstallApplicationShortcut(u.launcherPath, launcherMark) }
-	showSettings(u.w, u.tr, u.game.Selected, original.LauncherLanguage, original.LaunchTargetForProfile(profile).Manager, before, u.cvarsFor(profile, u.selectedRoot()), addToApplications, func(settings launcher.GameSettings, language string) {
+	hasSavedLogin := (&launcher.CredentialStore{Root: u.selectedRoot()}).HasSavedLogin()
+	showSettings(u.w, u.tr, u.game.Selected, original.LauncherLanguage, original.LaunchTargetForProfile(profile).Manager, hasSavedLogin, before, u.cvarsFor(profile, u.selectedRoot()), addToApplications, func(settings launcher.GameSettings, language string) {
 		u.mu.Lock()
 		u.prefs.SetGameSettingsForProfile(profile, settings)
 		u.prefs.LauncherLanguage = language

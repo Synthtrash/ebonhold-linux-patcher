@@ -146,7 +146,7 @@ func (u *launcherUI) runUpdate(rootPath, profile string, settings launcher.GameS
 	u.switchScreen("update")
 	go func() {
 		defer opCancel()
-		updateAuth := u.newAuthenticator(rootPath, verify)
+		updateAuth := u.newAuthenticator(profile, rootPath, verify)
 		token, manifest, e := updateAuth.Authenticate(opCtx, false)
 		if e != nil {
 			details := authDetails(e.Error(), updateAuth)

@@ -118,8 +118,10 @@ func headingText(text string, size float32) *canvas.Text {
 }
 
 type loginPrompt struct {
-	win fyne.Window
-	tr  translate
+	win              fyne.Window
+	tr               translate
+	allowAutoLogin   bool
+	initialAutoLogin bool
 }
 
 func (p loginPrompt) PromptLogin(ctx context.Context, allowRemember bool) (launcher.LoginCredentials, error) {
@@ -135,22 +137,50 @@ func (p loginPrompt) PromptLogin(ctx context.Context, allowRemember bool) (launc
 		user, pass := widget.NewEntry(), widget.NewPasswordEntry()
 		user.SetPlaceHolder(p.tr("Username"))
 		pass.SetPlaceHolder(p.tr("Password"))
-		note := wrappedLabel(p.tr("This signs you in for updates and add-ons. Sign in to WoW separately."))
+		noteText := "This signs you in for updates and add-ons. Sign in to WoW separately."
+		if allowRemember && p.allowAutoLogin {
+			noteText = "This signs you in for updates and add-ons. Enable Auto-login below to also sign in to WoW."
+		}
+		note := wrappedLabel(p.tr(noteText))
 		items := []*widget.FormItem{
 			widget.NewFormItem(p.tr("Username"), user),
 			widget.NewFormItem(p.tr("Password"), pass),
 			widget.NewFormItem("", note),
 		}
 		remember := widget.NewCheck(p.tr("Remember launcher password"), nil)
+		autoLogin := widget.NewCheck(p.tr("Auto-login to WoW"), nil)
+		autoLogin.Disable()
 		height := float32(265)
 		if allowRemember {
 			warning := wrappedLabel(p.tr(launcher.RememberPasswordWarning))
 			warning.Importance = widget.WarningImportance
 			items = append(items, widget.NewFormItem("", remember), widget.NewFormItem("", warning))
 			height = 385
+			if p.allowAutoLogin {
+				remember.OnChanged = func(checked bool) {
+					if checked {
+						autoLogin.Enable()
+						if p.initialAutoLogin {
+							autoLogin.SetChecked(true)
+						}
+					} else {
+						autoLogin.SetChecked(false)
+						autoLogin.Disable()
+					}
+				}
+				autoLoginNote := wrappedLabel(p.tr(launcher.AutoLoginWarning))
+				autoLoginNote.Importance = widget.LowImportance
+				items = append(items, widget.NewFormItem("", autoLogin), widget.NewFormItem("", autoLoginNote))
+				height = 485
+			}
 		}
 		d := dialog.NewForm(p.tr("Sign in"), p.tr("Sign in"), p.tr("Cancel"), items, func(ok bool) {
-			done <- answer{login: launcher.LoginCredentials{Username: user.Text, Password: pass.Text, Remember: allowRemember && remember.Checked}, ok: ok}
+			done <- answer{login: launcher.LoginCredentials{
+				Username:  user.Text,
+				Password:  pass.Text,
+				Remember:  allowRemember && remember.Checked,
+				AutoLogin: allowRemember && p.allowAutoLogin && remember.Checked && autoLogin.Checked,
+			}, ok: ok}
 		}, p.win)
 		size := p.win.Canvas().Size()
 		d.Resize(fyne.NewSize(min(540, size.Width-32), min(height, size.Height-32)))
@@ -1035,8 +1065,52 @@ func (u *launcherUI) switchScreen(name string) {
 	}
 }
 
-func (u *launcherUI) newAuthenticator(root string, readOnly bool) *launcher.Authenticator {
-	return &launcher.Authenticator{API: u.api, Store: &launcher.CredentialStore{Root: root}, Prompt: loginPrompt{win: u.w, tr: u.tr}, ReadOnly: readOnly}
+func (u *launcherUI) newAuthenticator(profile, root string, readOnly bool) *launcher.Authenticator {
+	u.mu.Lock()
+	target := u.prefs.LaunchTargetForProfile(profile)
+	settings := u.prefs.GameSettingsForProfile(profile)
+	u.mu.Unlock()
+	allowAutoLogin := strings.HasPrefix(target.Manager, "bottles-")
+	var onSignIn func(remembered, autoLogin bool)
+	if !readOnly {
+		onSignIn = func(remembered, autoLogin bool) {
+			u.mu.Lock()
+			current := u.prefs.GameSettingsForProfile(profile)
+			next := current.AutoLogin
+			if allowAutoLogin {
+				next = remembered && autoLogin
+			} else if !remembered {
+				next = false
+			}
+			if next == current.AutoLogin {
+				u.mu.Unlock()
+				return
+			}
+			current.AutoLogin = next
+			u.prefs.SetGameSettingsForProfile(profile, current)
+			err := u.prefsStore.Save(u.prefs)
+			u.mu.Unlock()
+			if err != nil {
+				u.post(func() {
+					if u.status != nil {
+						u.status.SetText(u.tr("Preferences not saved: %s", err.Error()))
+					}
+				})
+			}
+		}
+	}
+	return &launcher.Authenticator{
+		API:   u.api,
+		Store: &launcher.CredentialStore{Root: root},
+		Prompt: loginPrompt{
+			win:              u.w,
+			tr:               u.tr,
+			allowAutoLogin:   allowAutoLogin,
+			initialAutoLogin: settings.AutoLogin,
+		},
+		ReadOnly: readOnly,
+		OnSignIn: onSignIn,
+	}
 }
 
 func (u *launcherUI) showDetails(title, details string) {
@@ -1339,9 +1413,10 @@ func (u *launcherUI) launchGame(testOnly bool) {
 		if strings.HasPrefix(target.Manager, "bottles-") {
 			u.mu.Lock()
 			info, _ := u.prefs.DiscoveredGameInfo(profile)
+			currentSettings := u.prefs.GameSettingsForProfile(profile)
 			u.mu.Unlock()
 			var login launcher.LoginCredentials
-			if settings.AutoLogin {
+			if currentSettings.AutoLogin {
 				if saved, err := (&launcher.CredentialStore{Root: rootPath}).SavedLogin(); err == nil {
 					login = saved
 					if login.Password != "" {
@@ -1349,7 +1424,7 @@ func (u *launcherUI) launchGame(testOnly bool) {
 					}
 				}
 			}
-			args = launcher.BottlesLaunchArguments(settings, info, login)
+			args = launcher.BottlesLaunchArguments(currentSettings, info, login)
 		}
 		cmd, err := target.Command(context.Background(), rootPath, args...)
 		return cmd, secrets, err

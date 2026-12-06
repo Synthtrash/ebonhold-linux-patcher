@@ -340,6 +340,126 @@ func testHomeSignIn(t *testing.T, remember bool) {
 	}
 }
 
+func TestSignInRememberPasswordEnablesBottlesAutoLogin(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	api := &signInTestAPI{windowTestAPI: &windowTestAPI{statusTestAPI: statusTestAPI{token: "valid-token"}}}
+	production := t.TempDir()
+	for _, path := range []string{filepath.Join(production, "Data"), filepath.Join(production, "Wow.exe")} {
+		if strings.HasSuffix(path, "Data") {
+			if err := os.MkdirAll(path, 0755); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(path, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := launcher.NewPreferencesStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefs := launcher.Preferences{
+		GameSlug:         launcher.DefaultGameSlug,
+		ProductionRoot:   production,
+		ProductionLaunch: launcher.LaunchTarget{Manager: "bottles-native", ID: "Ebonhold"},
+	}
+	if err := store.Save(prefs); err != nil {
+		t.Fatal(err)
+	}
+	base := test.NewTempApp(t)
+	driver := &queuedDriver{Driver: base.Driver(), tasks: make(chan func(), 16)}
+	fyne.SetCurrentApp(&queuedApp{App: base, driver: driver})
+	w := &testWindowWithClipboard{Window: test.NewTempWindow(t, nil), clipboard: test.NewClipboard()}
+	t.Cleanup(setupWindow(w, api, "launcher", store, prefs, nil, nil))
+	w.Show()
+
+	waitButton := func(text string) *widget.Button {
+		var b *widget.Button
+		driver.until(t, text, func() bool {
+			var visible bool
+			b, visible = findControl(w.Content(), func(btn *widget.Button) bool { return btn.Text == text })
+			return visible && !b.Disabled()
+		})
+		return b
+	}
+
+	test.Tap(waitButton("Sign in"))
+	var form *widget.Form
+	driver.until(t, "sign-in form", func() bool {
+		var visible bool
+		form, visible = findControl(w.Canvas().Overlays().Top(), func(*widget.Form) bool { return true })
+		return visible
+	})
+	var rememberCheck, autoLoginCheck *widget.Check
+	for _, item := range form.Items {
+		switch item.Text {
+		case "Username":
+			item.Widget.(*widget.Entry).SetText("test-user")
+		case "Password":
+			item.Widget.(*widget.Entry).SetText("test-password")
+		}
+		if check, ok := item.Widget.(*widget.Check); ok {
+			switch check.Text {
+			case "Remember launcher password":
+				rememberCheck = check
+			case "Auto-login to WoW":
+				autoLoginCheck = check
+			}
+		}
+	}
+	if rememberCheck == nil || autoLoginCheck == nil {
+		t.Fatalf("missing sign-in checkboxes: remember=%v autoLogin=%v", rememberCheck != nil, autoLoginCheck != nil)
+	}
+	if autoLoginCheck.Checked || !autoLoginCheck.Disabled() {
+		t.Fatalf("Auto-login should start unchecked and disabled until Remember password is checked (checked=%v disabled=%v)", autoLoginCheck.Checked, autoLoginCheck.Disabled())
+	}
+
+	// Checking Remember unlocks Auto-login (still opt-in/unchecked).
+	test.Tap(rememberCheck)
+	if autoLoginCheck.Disabled() || autoLoginCheck.Checked {
+		t.Fatalf("Auto-login should unlock unchecked when Remember is checked (checked=%v disabled=%v)", autoLoginCheck.Checked, autoLoginCheck.Disabled())
+	}
+	test.Tap(autoLoginCheck)
+	if !autoLoginCheck.Checked {
+		t.Fatal("Auto-login did not check after tapping")
+	}
+
+	// Unchecking Remember clears and disables Auto-login.
+	test.Tap(rememberCheck)
+	if autoLoginCheck.Checked || !autoLoginCheck.Disabled() {
+		t.Fatalf("unchecking Remember did not reset Auto-login (checked=%v disabled=%v)", autoLoginCheck.Checked, autoLoginCheck.Disabled())
+	}
+
+	// Re-check both and sign in.
+	test.Tap(rememberCheck)
+	test.Tap(autoLoginCheck)
+	tapButton(t, w.Canvas().Overlays().Top(), "Sign in")
+	waitButton("Update files")
+
+	savedPrefs, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !savedPrefs.ProductionSettings.AutoLogin {
+		t.Fatal("signing in with Remember + Auto-login did not enable ProductionSettings.AutoLogin")
+	}
+	if !(&launcher.CredentialStore{Root: production}).HasSavedLogin() {
+		t.Fatal("signing in with Remember + Auto-login did not save credentials")
+	}
+
+	// Signing out clears saved credentials and resets AutoLogin.
+	test.Tap(waitButton("Sign out…"))
+	tapButton(t, w.Canvas().Overlays().Top(), "Sign out")
+	waitButton("Sign in")
+	savedPrefs, err = store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if savedPrefs.ProductionSettings.AutoLogin {
+		t.Fatal("signing out did not reset ProductionSettings.AutoLogin")
+	}
+}
+
 type signInTestAPI struct {
 	*windowTestAPI
 }
