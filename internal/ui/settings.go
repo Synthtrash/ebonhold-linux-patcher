@@ -48,14 +48,26 @@ func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manage
 	startupPanel := settingsSectionPanel(tr("STARTUP"), container.NewBorder(nil, nil, nil, editCVars, updateBeforePlay))
 	launch := container.New(layout.NewCustomPaddedVBoxLayout(10), startupPanel)
 	flags := widget.NewMultiLineEntry()
+	autoLogin := widget.NewCheck(tr("Auto-login to WoW"), nil)
 	if strings.HasPrefix(manager, "bottles-") {
+		autoLogin.SetChecked(game.AutoLogin)
+		autoLoginNote := widget.NewLabel(tr(launcher.AutoLoginWarning))
+		autoLoginNote.Wrapping = fyne.TextWrapWord
+		autoLoginNote.Importance = widget.LowImportance
 		flags.SetMinRowsVisible(2)
 		flags.SetText(game.BottlesFlags)
 		flags.SetPlaceHolder("-windowed")
 		hint := widget.NewLabel(tr("Optional. Enter one argument per line, without quotes."))
 		hint.Wrapping = fyne.TextWrapWord
 		hint.Importance = widget.LowImportance
-		launch.Add(settingsSectionPanel(strings.ToUpper(tr("Bottles game arguments")), container.NewVBox(flags, flushText(hint))))
+		launch.Add(settingsSectionPanel(tr("BOTTLES"), container.NewVBox(
+			autoLogin,
+			flushText(autoLoginNote),
+			widget.NewSeparator(),
+			widget.NewLabel(tr("Bottles game arguments")),
+			flags,
+			flushText(hint),
+		)))
 	} else if manager == "steam" || manager == "lutris" {
 		note := widget.NewLabel(tr("Set extra game arguments in %s.", map[string]string{"steam": "Steam", "lutris": "Lutris"}[manager]))
 		note.Wrapping = fyne.TextWrapWord
@@ -131,6 +143,7 @@ func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manage
 		game.HDCreatures = manageHD.Checked && hdCreatures.Checked
 		game.UpdateBeforePlay = updateBeforePlay.Checked
 		if strings.HasPrefix(manager, "bottles-") {
+			game.AutoLogin = autoLogin.Checked
 			game.BottlesFlags = flags.Text
 		}
 		save(game, language)

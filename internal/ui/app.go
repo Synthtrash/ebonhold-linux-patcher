@@ -1235,9 +1235,20 @@ func (u *launcherUI) launchFailed(manager string, issue launchIssue, output stri
 	u.showLaunchHelp(manager, issue, output)
 }
 
-func (u *launcherUI) startGame(command *exec.Cmd, rootPath, profile, manager string, report func(string)) {
+func scrubLaunchSecrets(text string, secrets []string) string {
+	for _, secret := range secrets {
+		if secret != "" {
+			text = strings.ReplaceAll(text, secret, "[redacted]")
+		}
+	}
+	return text
+}
+
+func (u *launcherUI) startGame(command *exec.Cmd, rootPath, profile, manager string, secrets []string, report func(string)) {
 	attempt := u.launchAttempt
-	fail := func(err error) { u.launchFailed(manager, classifyLaunchIssue(manager, err, ""), err.Error(), report) }
+	fail := func(err error) {
+		u.launchFailed(manager, classifyLaunchIssue(manager, err, ""), scrubLaunchSecrets(err.Error(), secrets), report)
+	}
 	// The manager can outlive this window. A file keeps its output open without a reader in the launcher.
 	log, err := os.CreateTemp("", "ebonhold-launch-*")
 	if err != nil {
@@ -1271,12 +1282,13 @@ func (u *launcherUI) startGame(command *exec.Cmd, rootPath, profile, manager str
 			output = strings.TrimSpace(string(buf[:n]))
 		}
 		output = terminalEscape.ReplaceAllString(output, "")
+		output = scrubLaunchSecrets(output, secrets)
 		issue := classifyLaunchIssue(manager, waitErr, output)
 		if issue == "" {
 			return
 		}
 		if waitErr != nil {
-			output = strings.TrimSpace(waitErr.Error() + "\n\n" + output)
+			output = strings.TrimSpace(scrubLaunchSecrets(waitErr.Error(), secrets) + "\n\n" + output)
 		}
 		u.post(func() {
 			currentRoot, _ := u.clientRoot()
@@ -1321,13 +1333,30 @@ func (u *launcherUI) launchGame(testOnly bool) {
 		}
 	}
 	// Closing the launcher must not stop the game.
-	var args []string
-	if strings.HasPrefix(target.Manager, "bottles-") {
-		args = settings.BottlesArguments()
+	buildCommand := func() (*exec.Cmd, []string, error) {
+		var args []string
+		var secrets []string
+		if strings.HasPrefix(target.Manager, "bottles-") {
+			u.mu.Lock()
+			info, _ := u.prefs.DiscoveredGameInfo(profile)
+			u.mu.Unlock()
+			var login launcher.LoginCredentials
+			if settings.AutoLogin {
+				if saved, err := (&launcher.CredentialStore{Root: rootPath}).SavedLogin(); err == nil {
+					login = saved
+					if login.Password != "" {
+						secrets = append(secrets, login.Password)
+					}
+				}
+			}
+			args = launcher.BottlesLaunchArguments(settings, info, login)
+		}
+		cmd, err := target.Command(context.Background(), rootPath, args...)
+		return cmd, secrets, err
 	}
-	command, err := target.Command(context.Background(), rootPath, args...)
+	command, secrets, err := buildCommand()
 	if err != nil {
-		u.launchFailed(target.Manager, classifyLaunchIssue(target.Manager, err, ""), err.Error(), report)
+		u.launchFailed(target.Manager, classifyLaunchIssue(target.Manager, err, ""), scrubLaunchSecrets(err.Error(), secrets), report)
 		return
 	}
 	requestLaunch := func() {
@@ -1337,11 +1366,16 @@ func (u *launcherUI) launchGame(testOnly bool) {
 					u.showErr(u.tr("Could not launch game"), err)
 					return
 				}
-				u.startGame(command, rootPath, profile, target.Manager, report)
+				cmd, freshSecrets, err := buildCommand()
+				if err != nil {
+					u.launchFailed(target.Manager, classifyLaunchIssue(target.Manager, err, ""), scrubLaunchSecrets(err.Error(), freshSecrets), report)
+					return
+				}
+				u.startGame(cmd, rootPath, profile, target.Manager, freshSecrets, report)
 			})
 			return
 		}
-		u.startGame(command, rootPath, profile, target.Manager, report)
+		u.startGame(command, rootPath, profile, target.Manager, secrets, report)
 	}
 	if target.Manager != "bottles-flatpak" {
 		requestLaunch()

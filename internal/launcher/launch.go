@@ -196,3 +196,28 @@ func gameEnvironment(env []string) []string {
 	})
 	return append(env, "PROTON_FORCE_LARGE_ADDRESS_AWARE=1", "WINE_LARGE_ADDRESS_AWARE=1")
 }
+
+// BottlesLaunchArguments builds the Wow.exe arguments for a Bottles launch:
+// user flags first, then discovered -realmlist/-realmname, and optionally
+// -login/-password when opt-in AutoLogin is enabled with saved credentials.
+func BottlesLaunchArguments(settings GameSettings, info DiscoveredGame, login LoginCredentials) []string {
+	args := settings.BottlesArguments()
+	hasFlag := func(flag string) bool {
+		for _, arg := range args {
+			if strings.EqualFold(arg, flag) {
+				return true
+			}
+		}
+		return false
+	}
+	if realm := sanitizeGameLabel(info.Realmlist); realm != "" && !hasFlag("-realmlist") {
+		args = append(args, "-realmlist", realm)
+	}
+	if name := sanitizeGameLabel(info.RealmName); name != "" && !hasFlag("-realmname") {
+		args = append(args, "-realmname", name)
+	}
+	if settings.AutoLogin && login.Username != "" && login.Password != "" && !hasFlag("-login") && !hasFlag("-password") {
+		args = append(args, "-login", login.Username, "-password", login.Password)
+	}
+	return args
+}
