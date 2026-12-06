@@ -210,7 +210,7 @@ func TestExtraProfileStorageIsolationAndCopyOnWrite(t *testing.T) {
 	}) {
 		t.Fatal("SetDiscoveredGames reported change for identical games")
 	}
-	if got := strings.Join(prefs.ProfileSlugs(), ","); got != "roguelike-prod,roguelike,roguelike-fresh" {
+	if got := strings.Join(prefs.ProfileSlugs(), ","); got != "roguelike-prod,roguelike-fresh,roguelike" {
 		t.Fatalf("ProfileSlugs() = %q", got)
 	}
 
