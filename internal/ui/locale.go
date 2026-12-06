@@ -80,6 +80,7 @@ var frenchText = map[string]string{
 	"Check for updates before Play":                          "Mettre à jour avant de jouer",
 	"Auto-login to WoW":                                      "Connexion automatique à WoW",
 	launcher.AutoLoginWarning:                                "Utilise vos identifiants mémorisés pour vous connecter automatiquement à WoW. Les arguments de ligne de commande peuvent être visibles par d’autres processus sous Linux : désactivez cette option sur un PC partagé.",
+	"No saved launcher password for this profile yet. Sign in with Remember launcher password checked to use auto-login.": "Aucun mot de passe mémorisé pour ce profil. Connectez-vous avec « Mémoriser le mot de passe du lanceur » coché pour activer la connexion automatique.",
 	"BOTTLES":                                                "BOTTLES",
 	"Bottles game arguments":                                 "Arguments de lancement pour Bottles",
 	"Optional. Enter one argument per line, without quotes.":   "Facultatif. Saisissez un argument par ligne, sans guillemets.",
@@ -134,6 +135,7 @@ var frenchText = map[string]string{
 
 	"Use your Project Ebonhold account to update files.": "Utilisez votre compte Project Ebonhold pour mettre les fichiers à jour.",
 	"This signs you in for updates and add-ons. Sign in to WoW separately.": "Cette connexion sert aux mises à jour et aux extensions. Connectez-vous séparément dans WoW.",
+	"This signs you in for updates and add-ons. Enable Auto-login below to also sign in to WoW.": "Cette connexion sert aux mises à jour et aux extensions. Activez la connexion automatique ci-dessous pour vous connecter aussi à WoW.",
 	"Remember launcher password":                       "Mémoriser le mot de passe du lanceur",
 	launcher.RememberPasswordWarning: "Votre mot de passe est chiffré avec une clé stockée en dehors du dossier du jeu. Les applications lancées sous votre compte peuvent toujours le lire, tout comme une personne qui possède les deux fichiers. Ne cochez pas cette case sur un ordinateur partagé.",
 	"Sign out…":                 "Se déconnecter…",

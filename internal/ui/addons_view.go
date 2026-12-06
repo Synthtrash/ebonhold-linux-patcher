@@ -310,7 +310,7 @@ func (u *launcherUI) loadAddons(interactive bool) {
 		var authErr error
 		var auth *launcher.Authenticator
 		if interactive {
-			auth = u.newAuthenticator(rootPath, false)
+			auth = u.newAuthenticator(profile, rootPath, false)
 			var manifest launcher.Manifest
 			token, manifest, authErr = auth.Authenticate(ctx, false)
 			if authErr == nil {
@@ -426,7 +426,7 @@ func (u *launcherUI) installAddonIDs(ids []int64) {
 	u.addonNotice.Hide()
 	u.setAddonBusy(true)
 	u.async(func(ctx context.Context) {
-		auth := u.newAuthenticator(rootPath, false)
+		auth := u.newAuthenticator(profile, rootPath, false)
 		token, _, err := auth.Authenticate(ctx, false)
 		u.showAuthWarning(auth)
 		if err == nil {

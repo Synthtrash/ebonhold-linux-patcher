@@ -73,6 +73,17 @@ func (s *CredentialStore) HasSavedSignIn() bool {
 	return false
 }
 
+// HasSavedLogin reports whether this game folder has a remembered launcher login.
+func (s *CredentialStore) HasSavedLogin() bool {
+	install, err := openInstallation(s.Root)
+	if err != nil {
+		return false
+	}
+	defer install.Close()
+	_, err = install.Lstat(savedLoginFile)
+	return err == nil
+}
+
 func openPrivateCredential(dir *os.File, name string) (*os.File, error) {
 	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -334,12 +345,18 @@ func (a *Authenticator) authenticate(ctx context.Context, relogin, force bool) (
 	if err != nil || a.ReadOnly {
 		return token, manifest, err
 	}
+	remembered := false
 	if login.Remember {
 		if err := saveLogin(install, login); err != nil {
 			a.warn("Could not save the launcher password. Your session is still signed in.")
+		} else {
+			remembered = true
 		}
 	} else if err := unlinkCredential(dir, savedLoginFile); err != nil {
 		a.warn("Could not remove the previous launcher password. Sign out on Home to try again.")
+	}
+	if a.OnSignIn != nil {
+		a.OnSignIn(remembered, remembered && login.AutoLogin)
 	}
 	return token, manifest, nil
 }

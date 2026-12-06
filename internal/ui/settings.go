@@ -13,7 +13,7 @@ import (
 	"github.com/synthtrash/ebonhold-linux-patcher/internal/launcher"
 )
 
-func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manager string, game launcher.GameSettings, applyCVars func(string) (bool, error), addToApplications func() error, save func(launcher.GameSettings, string)) {
+func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manager string, hasSavedLogin bool, game launcher.GameSettings, applyCVars func(string) (bool, error), addToApplications func() error, save func(launcher.GameSettings, string)) {
 	unchanged := tr("Leave unchanged")
 	gameLocales := map[string]string{"English": "enUS", "Français": "frFR", "Español": "esES", "Deutsch": "deDE"}
 	gameLanguage := widget.NewSelect([]string{unchanged, "English", "Français", "Español", "Deutsch"}, nil)
@@ -60,14 +60,21 @@ func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manage
 		hint := widget.NewLabel(tr("Optional. Enter one argument per line, without quotes."))
 		hint.Wrapping = fyne.TextWrapWord
 		hint.Importance = widget.LowImportance
-		launch.Add(settingsSectionPanel(tr("BOTTLES"), container.NewVBox(
+		bottlesBody := container.NewVBox(
 			autoLogin,
 			flushText(autoLoginNote),
-			widget.NewSeparator(),
-			widget.NewLabel(tr("Bottles game arguments")),
-			flags,
-			flushText(hint),
-		)))
+		)
+		if !hasSavedLogin {
+			missingLoginNote := widget.NewLabel(tr("No saved launcher password for this profile yet. Sign in with Remember launcher password checked to use auto-login."))
+			missingLoginNote.Wrapping = fyne.TextWrapWord
+			missingLoginNote.Importance = widget.LowImportance
+			bottlesBody.Add(flushText(missingLoginNote))
+		}
+		bottlesBody.Add(widget.NewSeparator())
+		bottlesBody.Add(widget.NewLabel(tr("Bottles game arguments")))
+		bottlesBody.Add(flags)
+		bottlesBody.Add(flushText(hint))
+		launch.Add(settingsSectionPanel(tr("BOTTLES"), bottlesBody))
 	} else if manager == "steam" || manager == "lutris" {
 		note := widget.NewLabel(tr("Set extra game arguments in %s.", map[string]string{"steam": "Steam", "lutris": "Lutris"}[manager]))
 		note.Wrapping = fyne.TextWrapWord

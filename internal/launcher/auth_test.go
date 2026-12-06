@@ -47,13 +47,19 @@ func (*authFake) Download(context.Context, string, io.Writer) error { return nil
 type authPrompt struct {
 	called      bool
 	remember    bool
+	autoLogin   bool
 	offeredSave bool
 }
 
 func (p *authPrompt) PromptLogin(_ context.Context, allowRemember bool) (LoginCredentials, error) {
 	p.called = true
 	p.offeredSave = allowRemember
-	return LoginCredentials{Username: "manual", Password: "test-manual-secret", Remember: p.remember}, nil
+	return LoginCredentials{
+		Username:  "manual",
+		Password:  "test-manual-secret",
+		Remember:  p.remember,
+		AutoLogin: p.autoLogin,
+	}, nil
 }
 
 func writeLegacyPassword(t *testing.T, root string) string {
@@ -536,5 +542,49 @@ func TestAuthenticationLockIsSharedWithoutCreatingFiles(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(path); err != nil || len(entries) != 0 {
 		t.Fatalf("authentication lock wrote to the game folder: %v, %v", entries, err)
+	}
+}
+
+func TestAuthenticatorOnSignInAndHasSavedLogin(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := t.TempDir()
+	store := &CredentialStore{Root: root}
+	if store.HasSavedLogin() {
+		t.Fatal("HasSavedLogin() = true before saving login")
+	}
+
+	var calls int
+	var gotRemember, gotAutoLogin bool
+	auth := &Authenticator{
+		API:    &authFake{loginToken: "tok", loginErr: errors.New("bad password")},
+		Store:  store,
+		Prompt: &authPrompt{remember: true, autoLogin: true},
+		OnSignIn: func(remembered, autoLogin bool) {
+			calls++
+			gotRemember, gotAutoLogin = remembered, autoLogin
+		},
+	}
+	if _, _, err := auth.Authenticate(context.Background(), false); err == nil {
+		t.Fatal("Authenticate succeeded despite login error")
+	}
+	if calls != 0 || store.HasSavedLogin() {
+		t.Fatalf("failed login triggered OnSignIn (%d) or saved login (%v)", calls, store.HasSavedLogin())
+	}
+
+	auth.API = &authFake{loginToken: "tok"}
+	if _, _, err := auth.Authenticate(context.Background(), false); err != nil {
+		t.Fatalf("Authenticate failed: %v", err)
+	}
+	if calls != 1 || !gotRemember || !gotAutoLogin || !store.HasSavedLogin() {
+		t.Fatalf("got calls=%d remember=%v autoLogin=%v hasSaved=%v", calls, gotRemember, gotAutoLogin, store.HasSavedLogin())
+	}
+
+	// Re-login without Remember clears saved login and reports false/false.
+	auth.Prompt = &authPrompt{remember: false, autoLogin: true}
+	if _, _, err := auth.Authenticate(context.Background(), true); err != nil {
+		t.Fatalf("relogin failed: %v", err)
+	}
+	if calls != 2 || gotRemember || gotAutoLogin || store.HasSavedLogin() {
+		t.Fatalf("relogin without remember: calls=%d remember=%v autoLogin=%v hasSaved=%v", calls, gotRemember, gotAutoLogin, store.HasSavedLogin())
 	}
 }
