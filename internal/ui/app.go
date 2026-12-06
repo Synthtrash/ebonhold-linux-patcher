@@ -750,34 +750,30 @@ func (u *launcherUI) save() bool {
 }
 
 func (u *launcherUI) profileShortName(slug string) string {
-	switch slug {
-	case launcher.PTRGameSlug:
-		return "PTR"
-	case "", launcher.DefaultGameSlug:
-		return "Production"
-	default:
-		u.mu.Lock()
-		info, ok := u.prefs.DiscoveredGameInfo(slug)
-		u.mu.Unlock()
-		if ok && info.Name != "" {
-			return info.Name
-		}
-		return slug
-	}
+	return u.profileDisplayLabel(slug)
 }
 
 func (u *launcherUI) profileDisplayLabel(slug string) string {
 	switch slug {
 	case "", launcher.DefaultGameSlug:
-		return u.tr("Production realm")
+		u.mu.Lock()
+		info, ok := u.prefs.DiscoveredGameInfo(launcher.DefaultGameSlug)
+		u.mu.Unlock()
+		if ok && strings.EqualFold(info.Name, "Legacy") {
+			return u.tr("Legacy")
+		}
+		return u.tr("Production")
 	case launcher.PTRGameSlug:
-		return u.tr("Public test realm (PTR)")
+		return u.tr("PTR")
 	default:
 		u.mu.Lock()
 		info, ok := u.prefs.DiscoveredGameInfo(slug)
 		u.mu.Unlock()
-		if ok && info.Name != "" && !strings.EqualFold(info.Name, slug) {
-			return fmt.Sprintf("%s (%s)", info.Name, slug)
+		if slug == "roguelike-fresh-1" || slug == "roguelike-fresh" || (ok && strings.EqualFold(info.Name, "Fresh I")) {
+			return u.tr("Fresh Realm")
+		}
+		if ok && info.Name != "" {
+			return info.Name
 		}
 		return slug
 	}

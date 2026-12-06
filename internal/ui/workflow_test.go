@@ -271,7 +271,7 @@ func TestManualPTRSetupPointsToInstall(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ptr, ".updaterToken"), []byte(api.token), 0600); err != nil {
 		t.Fatal(err)
 	}
-	tapButton(t, w.Content(), "Public test realm (PTR)")
+	tapButton(t, w.Content(), "PTR")
 	tapButton(t, w.Content(), "Setup")
 	folder, ok := findControl(w.Content(), func(e *widget.Entry) bool {
 		return strings.Contains(e.PlaceHolder, "PTR game folder")
@@ -298,7 +298,7 @@ func TestPTRCopyRecreatesDeletedFolderAndShowsProgress(t *testing.T) {
 	const token = "fixture-session"
 	ticks := make(chan time.Time, 1)
 	w, driver, production := openTestWindowWithToken(t, &windowTestAPI{statusTestAPI: statusTestAPI{token: token}}, ticks, token, nil)
-	tapButton(t, w.Content(), "Public test realm (PTR)")
+	tapButton(t, w.Content(), "PTR")
 	tapButton(t, w.Content(), "Setup")
 	folder, ok := findControl(w.Content(), func(e *widget.Entry) bool {
 		return strings.Contains(e.PlaceHolder, "PTR game folder")
@@ -384,7 +384,7 @@ func TestPTRCopyRecreatesDeletedFolderAndShowsProgress(t *testing.T) {
 
 func TestSettingsAppliesLauncherLanguageOnSave(t *testing.T) {
 	w, _ := openTestWindow(t, &windowTestAPI{}, nil)
-	tapButton(t, w.Content(), "Public test realm (PTR)")
+	tapButton(t, w.Content(), "PTR")
 	tapButton(t, w.Content(), "Settings")
 	settings := w.Canvas().Overlays().Top()
 	pick, ok := findControl(settings, func(s *widget.Select) bool {
@@ -476,11 +476,11 @@ func TestAddonCatalogActionFollowsProfileSignIn(t *testing.T) {
 		t.Fatal("signed-in Add-ons view has a redundant action")
 	}
 	tapButton(t, w.Content(), "Setup")
-	profile, ok := findControl(w.Content(), func(selectBox *widget.Select) bool { return selectBox.Selected == "Production realm" })
+	profile, ok := findControl(w.Content(), func(selectBox *widget.Select) bool { return selectBox.Selected == "Production" })
 	if !ok {
 		t.Fatal("Setup profile selector is missing")
 	}
-	profile.SetSelected("Public test realm (PTR)")
+	profile.SetSelected("PTR")
 	tapButton(t, w.Content(), "Add-ons")
 	driver.until(t, "sign-in action for the other profile", func() bool {
 		_, ok := findControl(w.Content(), func(button *widget.Button) bool { return button.Text == "Sign in" })
@@ -681,9 +681,9 @@ func TestCheckRealmsDiscoversNewGameSlugAndPersistsIsolatedProfile(t *testing.T)
 			Success: true,
 			Data: launcher.ManifestData{
 				Games: []launcher.Game{
-					{Slug: launcher.DefaultGameSlug, Realmlist: "prod.example"},
+					{Slug: launcher.DefaultGameSlug, NameSideBar: "Legacy", Realmlist: "prod.example"},
 					{Slug: launcher.PTRGameSlug, Realmlist: "ptr.example"},
-					{Slug: "roguelike-fresh", Name: "Fresh Realm", Realmlist: "fresh.example"},
+					{Slug: "roguelike-fresh-1", NameSideBar: "Fresh I", Realmlist: "fresh.example"},
 				},
 			},
 		},
@@ -699,15 +699,10 @@ func TestCheckRealmsDiscoversNewGameSlugAndPersistsIsolatedProfile(t *testing.T)
 	tapButton(t, w.Content(), "Setup")
 	tapButton(t, w.Content(), "Check realms")
 
-	const freshLabel = "Fresh Realm (roguelike-fresh)"
+	const freshLabel = "Fresh Realm"
 	driver.until(t, "discovered fresh realm profile in Setup select", func() bool {
 		sel, ok := findControl(w.Content(), func(s *widget.Select) bool {
-			for _, opt := range s.Options {
-				if opt == freshLabel {
-					return true
-				}
-			}
-			return false
+			return len(s.Options) == 3 && s.Options[0] == "Legacy" && s.Options[1] == freshLabel && s.Options[2] == "PTR"
 		})
 		return ok && sel != nil
 	})
@@ -726,9 +721,9 @@ func TestCheckRealmsDiscoversNewGameSlugAndPersistsIsolatedProfile(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.GameSlug != "roguelike-fresh" ||
+	if loaded.GameSlug != "roguelike-fresh-1" ||
 		loaded.ProductionRoot != production ||
-		loaded.RootForProfile("roguelike-fresh") != fresh ||
+		loaded.RootForProfile("roguelike-fresh-1") != fresh ||
 		len(loaded.DiscoveredGames) != 3 {
 		t.Fatalf("persisted preferences = %+v", loaded)
 	}

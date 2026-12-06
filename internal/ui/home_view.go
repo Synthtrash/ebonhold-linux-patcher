@@ -174,6 +174,11 @@ func (u *launcherUI) rebuildHomeProfileButtons() {
 		objects = append(objects, btn)
 	}
 	u.homeProfileButtons = buttons
+	cols := 2
+	if len(buttons) == 3 {
+		cols = 3
+	}
+	u.homeProfileBar.Layout = layout.NewGridLayoutWithColumns(cols)
 	u.homeProfileBar.Objects = objects
 	u.syncHomeProfileButtons()
 	u.homeProfileBar.Refresh()

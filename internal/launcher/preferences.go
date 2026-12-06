@@ -181,10 +181,10 @@ func (p Preferences) DiscoveredGameInfo(slug string) (DiscoveredGame, bool) {
 }
 
 // ProfileSlugs returns all known game slugs in display order:
-// Production and PTR first, followed by newly discovered server slugs,
-// followed by any other configured or selected extra slugs.
+// Production first, followed by other live/discovered realms, then PTR,
+// followed by any other configured extra slugs.
 func (p Preferences) ProfileSlugs() []string {
-	slugs := []string{DefaultGameSlug, PTRGameSlug}
+	slugs := []string{DefaultGameSlug}
 	seen := map[string]bool{
 		DefaultGameSlug: true,
 		PTRGameSlug:     true,
@@ -207,7 +207,8 @@ func (p Preferences) ProfileSlugs() []string {
 		extras = append(extras, p.GameSlug)
 	}
 	slices.Sort(extras)
-	return append(slugs, extras...)
+	slugs = append(slugs, extras...)
+	return append(slugs, PTRGameSlug)
 }
 
 func (p Preferences) AllProfileRoots() map[string]string {

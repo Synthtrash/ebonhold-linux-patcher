@@ -274,7 +274,7 @@ func testHomeSignIn(t *testing.T, remember bool) {
 	if _, visible := button("Sign in"); visible {
 		t.Fatal("Sign in still visible after authentication")
 	}
-	tapButton(t, w.Content(), "Public test realm (PTR)")
+	tapButton(t, w.Content(), "PTR")
 	waitButton("Sign in")
 	for _, label := range []string{"Update files", "Sign out…"} {
 		if _, visible := button(label); visible {
@@ -294,7 +294,7 @@ func testHomeSignIn(t *testing.T, remember bool) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("sign-in without consent left a saved password: %v", err)
 	}
-	tapButton(t, w.Content(), "Production realm")
+	tapButton(t, w.Content(), "Production")
 	stored := tokenPath
 	if remember {
 		waitButton("Sign in")
