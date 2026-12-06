@@ -306,9 +306,11 @@ type launcherUI struct {
 	cancelWindow context.CancelFunc
 	copyWork     sync.WaitGroup
 
-	mu                sync.Mutex
-	prefs             launcher.Preferences
-	statusInFlight    bool
+	mu                   sync.Mutex
+	prefs                launcher.Preferences
+	inForeground         bool
+	statusRefreshPending bool
+	statusInFlight       bool
 	sessionChecked    bool
 	signInNeeded      bool
 	signingIn         bool
@@ -482,7 +484,8 @@ func renderWindow(w fyne.Window, api launcher.API, launcherPath string, prefsSto
 		tr:              tr,
 		windowCtx:       ctx,
 		cancelWindow:    cancel,
-		prefs:           prefs,
+		prefs:             prefs,
+		inForeground:      true,
 		addonSelected:     make(map[int64]bool),
 		addonInspected:    -1,
 		detectedManager:   tr("Detecting installed game managers…"),
@@ -543,6 +546,24 @@ func renderWindow(w fyne.Window, api launcher.API, launcherPath string, prefsSto
 	)
 	w.SetContent(u.content)
 
+	if a := fyne.CurrentApp(); a != nil && a.Lifecycle() != nil {
+		lifecycle := a.Lifecycle()
+		lifecycle.SetOnExitedForeground(func() {
+			u.mu.Lock()
+			u.inForeground = false
+			u.mu.Unlock()
+		})
+		lifecycle.SetOnEnteredForeground(func() {
+			u.mu.Lock()
+			u.inForeground = true
+			pending := u.statusRefreshPending
+			u.statusRefreshPending = false
+			u.mu.Unlock()
+			if pending {
+				u.post(func() { u.checkServerStatus(false) })
+			}
+		})
+	}
 	u.refreshSetup()
 	u.switchScreen("home")
 	u.startBackgroundWorkers(statusTicks)
@@ -552,6 +573,10 @@ func renderWindow(w fyne.Window, api launcher.API, launcherPath string, prefsSto
 	}
 
 	return func() {
+		if a := fyne.CurrentApp(); a != nil && a.Lifecycle() != nil {
+			a.Lifecycle().SetOnEnteredForeground(nil)
+			a.Lifecycle().SetOnExitedForeground(nil)
+		}
 		u.cancelWindow()
 		u.copyProgress.Stop()
 		u.copyWork.Wait()
@@ -698,7 +723,15 @@ func (u *launcherUI) startBackgroundWorkers(statusTicks <-chan time.Time) {
 			case <-u.windowCtx.Done():
 				return
 			case <-statusTicks:
-				u.post(u.refreshServerStatus)
+				u.mu.Lock()
+				visible := u.inForeground
+				if !visible {
+					u.statusRefreshPending = true
+				}
+				u.mu.Unlock()
+				if visible {
+					u.post(func() { u.checkServerStatus(false) })
+				}
 			}
 		}
 	}()
@@ -907,6 +940,9 @@ func (u *launcherUI) gameActionBusy() bool {
 }
 
 func (u *launcherUI) setServerStatus(text string, tint color.Color) {
+	if u.serverStatus.Text == text && u.serverStatusDot.FillColor == tint {
+		return
+	}
 	u.serverStatus.SetText(text)
 	u.serverStatusDot.FillColor = tint
 	u.serverStatusDot.Refresh()
@@ -1196,6 +1232,10 @@ func (u *launcherUI) gameRoot() (string, error) {
 }
 
 func (u *launcherUI) refreshServerStatus() {
+	u.checkServerStatus(true)
+}
+
+func (u *launcherUI) checkServerStatus(showChecking bool) {
 	rootPath, err := u.clientRoot()
 	if err != nil {
 		u.setServerStatus(u.tr("Server status unknown"), hexColor(colorAmber))
@@ -1210,7 +1250,9 @@ func (u *launcherUI) refreshServerStatus() {
 	target := u.statusTarget
 	profile := u.prefs.GameSlug
 	u.mu.Unlock()
-	u.setServerStatus(u.tr("Checking shared server status…"), hexColor(colorAmber))
+	if showChecking || !u.sessionChecked {
+		u.setServerStatus(u.tr("Checking shared server status…"), hexColor(colorAmber))
+	}
 	go func() {
 		server, authenticated, err := queryServerStatus(u.windowCtx, u.api, rootPath)
 		if u.windowCtx.Err() != nil {

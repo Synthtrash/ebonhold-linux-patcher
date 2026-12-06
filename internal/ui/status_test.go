@@ -513,6 +513,38 @@ func TestHeaderServerStatusRefreshesOnTick(t *testing.T) {
 	ticks <- time.Now()
 	waitForStatus("Shared server offline · test")
 	checkNav()
+
+	// Pause periodic status repaints while backgrounded, then catch up on foreground return.
+	lifecycle, ok := fyne.CurrentApp().Lifecycle().(interface {
+		OnEnteredForeground() func()
+		OnExitedForeground() func()
+	})
+	if !ok {
+		t.Fatal("test app lifecycle does not expose foreground callbacks")
+	}
+	if exit := lifecycle.OnExitedForeground(); exit != nil {
+		exit()
+	}
+	api.online.Store(true)
+	ticks <- time.Now()
+	time.Sleep(40 * time.Millisecond)
+	for draining := true; draining; {
+		select {
+		case fn := <-driver.tasks:
+			fn()
+		default:
+			draining = false
+		}
+	}
+	if _, stillOffline := findControl(w.Content(), func(label *widget.Label) bool {
+		return label.Text == "Shared server offline · test"
+	}); !stillOffline {
+		t.Fatal("status refreshed while launcher was in the background")
+	}
+	if enter := lifecycle.OnEnteredForeground(); enter != nil {
+		enter()
+	}
+	waitForStatus("Shared server online · test")
 }
 
 func TestVerifyFailureKeepsFileDetailsScrollable(t *testing.T) {
