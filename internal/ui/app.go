@@ -269,6 +269,7 @@ func Run(api *launcher.HTTPAPI, launcherRoot string) error {
 	stop := setupWindow(w, api, launcherPath, prefsStore, prefs, statusTicker.C, api.News)
 	defer stop()
 	w.Show()
+	configureWaylandSwapInterval(w)
 	fitLauncherWindow(w, workArea)
 	a.Run()
 	return nil

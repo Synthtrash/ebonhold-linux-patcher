@@ -36,6 +36,22 @@ func prepareWindowBackend() (unlock func(), err error) {
 	return runtime.UnlockOSThread, nil
 }
 
+func configureWaylandSwapInterval(w fyne.Window) {
+	if !nativeWayland {
+		return
+	}
+	// On Wayland compositors (e.g. Hyprland), EGL's default swap interval (1)
+	// blocks SwapBuffers() waiting for a wl_surface.frame callback that stops
+	// arriving when the launcher is on an inactive workspace, freezing repaints
+	// and close events. Fyne's event loop is already 60Hz-paced, so interval 0
+	// avoids the hang without spinning the CPU.
+	if ctxWin, ok := w.(interface{ RunWithContext(func()) }); ok {
+		ctxWin.RunWithContext(func() {
+			glfw.SwapInterval(0)
+		})
+	}
+}
+
 const compactDisplayEdge = 800
 
 func launcherWorkArea() fyne.Size {
