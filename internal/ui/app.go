@@ -211,8 +211,8 @@ func Run(api *launcher.HTTPAPI, launcherRoot string) error {
 	if err != nil {
 		return err
 	}
-	if prefs.GameSlug != "roguelike" && prefs.GameSlug != "roguelike-prod" {
-		prefs.GameSlug = "roguelike-prod"
+	if !launcher.ValidGameSlug(prefs.GameSlug) {
+		prefs.GameSlug = launcher.DefaultGameSlug
 	}
 	tr := launcherText(prefs.LauncherLanguage)
 	a := app.NewWithID("com.project-ebonhold.launcher")
@@ -295,6 +295,7 @@ type launcherUI struct {
 	copyInProgress    bool
 	copyCancel        context.CancelFunc
 	checkingLaunch    bool
+	discoveringGames  bool
 	launchAttempt     uint64
 	addonBusy         bool
 	addonRows         []addonRow
@@ -306,15 +307,21 @@ type launcherUI struct {
 	reviewFolderReady bool
 	reviewLaunchReady bool
 
-	gameChoices    []string
-	managerNames   map[string]string
-	managerChoices []string
+	profileSlugs        []string
+	profileChoiceLabels []string
+	labelToSlug         map[string]string
+	slugToLabel         map[string]string
+	managerNames        map[string]string
+	managerChoices      []string
 
 	// Core shared controls
-	root             *widget.Entry
-	game             *widget.Select
-	homeProdBtn      *widget.Button
-	homePTRBtn       *widget.Button
+	root                  *widget.Entry
+	game                  *widget.Select
+	homeProfileBar        *fyne.Container
+	homeProfileButtons    []*widget.Button
+	refreshRealmsBtn      *widget.Button
+	setupRefreshRealmsBtn *widget.Button
+	syncingGameSelect     bool
 	status           *widget.Label
 	statusRow        *fyne.Container
 	profileHint      *widget.Label
@@ -448,7 +455,6 @@ func renderWindow(w fyne.Window, api launcher.API, launcherPath string, prefsSto
 		detectedManager:   tr("Detecting installed game managers…"),
 		installedManagers: make(map[string]bool),
 		setupStep:         1,
-		gameChoices:       []string{tr("Production realm"), tr("Public test realm (PTR)")},
 		managerNames: map[string]string{
 			"":                tr("Start the game myself"),
 			"steam":           "Steam",
@@ -525,16 +531,12 @@ func (u *launcherUI) initSharedControls(notice string) {
 
 	u.root = widget.NewEntry()
 	u.root.SetText(u.prefs.RootForProfile(u.prefs.GameSlug))
-	u.root.SetPlaceHolder(u.tr("Select a separate %s game folder", profileLabel(u.prefs.GameSlug)))
+	u.root.SetPlaceHolder(u.tr("Select a separate %s game folder", u.profileShortName(u.prefs.GameSlug)))
 
-	u.game = widget.NewSelect(u.gameChoices, nil)
-	if u.prefs.GameSlug == "roguelike" {
-		u.game.SetSelected(u.gameChoices[1])
-	} else {
-		u.game.SetSelected(u.gameChoices[0])
-	}
+	u.game = widget.NewSelect(nil, nil)
+	u.syncProfileControls()
 
-	statusMessage := u.tr("Choose a separate %s folder in Setup", profileLabel(u.prefs.GameSlug))
+	statusMessage := u.tr("Choose a separate %s folder in Setup", u.profileShortName(u.prefs.GameSlug))
 	if strings.TrimSpace(u.prefs.RootForProfile(u.prefs.GameSlug)) != "" {
 		statusMessage = u.tr("Client folder selected · ready to update or verify")
 	}
@@ -717,7 +719,11 @@ func (u *launcherUI) startBackgroundWorkers(statusTicks <-chan time.Time) {
 		})
 	}()
 
-	u.migrateSavedPasswords(u.prefs.ProductionRoot, u.prefs.PTRRoot)
+	var migrateRoots []string
+	for _, root := range u.prefs.AllProfileRoots() {
+		migrateRoots = append(migrateRoots, root)
+	}
+	u.migrateSavedPasswords(migrateRoots...)
 	u.loadNews()
 	u.refreshServerStatus()
 	u.refreshAddons()
@@ -743,11 +749,110 @@ func (u *launcherUI) save() bool {
 	return err == nil
 }
 
-func profileLabel(slug string) string {
-	if slug == "roguelike" {
+func (u *launcherUI) profileShortName(slug string) string {
+	switch slug {
+	case launcher.PTRGameSlug:
 		return "PTR"
+	case "", launcher.DefaultGameSlug:
+		return "Production"
+	default:
+		u.mu.Lock()
+		info, ok := u.prefs.DiscoveredGameInfo(slug)
+		u.mu.Unlock()
+		if ok && info.Name != "" {
+			return info.Name
+		}
+		return slug
 	}
-	return "Production"
+}
+
+func (u *launcherUI) profileDisplayLabel(slug string) string {
+	switch slug {
+	case "", launcher.DefaultGameSlug:
+		return u.tr("Production realm")
+	case launcher.PTRGameSlug:
+		return u.tr("Public test realm (PTR)")
+	default:
+		u.mu.Lock()
+		info, ok := u.prefs.DiscoveredGameInfo(slug)
+		u.mu.Unlock()
+		if ok && info.Name != "" && !strings.EqualFold(info.Name, slug) {
+			return fmt.Sprintf("%s (%s)", info.Name, slug)
+		}
+		return slug
+	}
+}
+
+func (u *launcherUI) syncProfileControls() {
+	u.mu.Lock()
+	slugs := u.prefs.ProfileSlugs()
+	active := u.prefs.GameSlug
+	u.mu.Unlock()
+	if !launcher.ValidGameSlug(active) {
+		active = launcher.DefaultGameSlug
+	}
+	labels := make([]string, 0, len(slugs))
+	labelToSlug := make(map[string]string, len(slugs))
+	slugToLabel := make(map[string]string, len(slugs))
+	for _, slug := range slugs {
+		label := u.profileDisplayLabel(slug)
+		if _, dup := labelToSlug[label]; dup {
+			label = fmt.Sprintf("%s (%s)", label, slug)
+		}
+		labels = append(labels, label)
+		labelToSlug[label] = slug
+		slugToLabel[slug] = label
+	}
+	u.profileSlugs = slugs
+	u.profileChoiceLabels = labels
+	u.labelToSlug = labelToSlug
+	u.slugToLabel = slugToLabel
+
+	if u.game != nil {
+		u.syncingGameSelect = true
+		u.game.SetOptions(labels)
+		if selected := slugToLabel[active]; selected != "" {
+			u.game.SetSelected(selected)
+		} else if len(labels) > 0 {
+			u.game.SetSelected(labels[0])
+		}
+		u.syncingGameSelect = false
+	}
+	u.rebuildHomeProfileButtons()
+	if u.profileHint != nil {
+		u.profileHint.SetText(u.profileHintText(active))
+	}
+	if u.activityRealm != nil && u.game != nil {
+		u.activityRealm.SetText(u.game.Selected)
+	}
+	if u.setupSummaryProfile != nil && u.game != nil {
+		u.setupSummaryProfile.SetText(u.game.Selected)
+	}
+}
+
+func (u *launcherUI) applyDiscoveredGames(games []launcher.Game) int {
+	if len(games) == 0 {
+		return 0
+	}
+	u.mu.Lock()
+	before := make(map[string]bool)
+	for _, slug := range u.prefs.ProfileSlugs() {
+		before[slug] = true
+	}
+	changed := u.prefs.SetDiscoveredGames(games)
+	after := u.prefs.ProfileSlugs()
+	u.mu.Unlock()
+	added := 0
+	for _, slug := range after {
+		if !before[slug] {
+			added++
+		}
+	}
+	if changed {
+		u.save()
+		u.syncProfileControls()
+	}
+	return added
 }
 
 func (u *launcherUI) selectedRoot() string {
@@ -769,7 +874,7 @@ func (u *launcherUI) launchTarget() launcher.LaunchTarget {
 }
 
 func (u *launcherUI) gameActionBusy() bool {
-	return u.updateInProgress || u.copyInProgress || u.signingIn || u.checkingLaunch || u.addonBusy
+	return u.updateInProgress || u.copyInProgress || u.signingIn || u.checkingLaunch || u.discoveringGames || u.addonBusy
 }
 
 func (u *launcherUI) setServerStatus(text string, tint color.Color) {
@@ -854,7 +959,7 @@ func (u *launcherUI) onRootChanged(s string) {
 	u.setupNotice.SetText("")
 	u.resetUpdate()
 	if strings.TrimSpace(s) == "" {
-		u.status.SetText(u.tr("Choose a separate %s folder in Setup", profileLabel(profile)))
+		u.status.SetText(u.tr("Choose a separate %s folder in Setup", u.profileShortName(profile)))
 	} else {
 		u.status.SetText(u.tr("Client folder selected · ready to update or verify"))
 	}
@@ -865,9 +970,12 @@ func (u *launcherUI) onRootChanged(s string) {
 }
 
 func (u *launcherUI) onGameChanged(s string) {
-	newSlug := "roguelike-prod"
-	if s == u.gameChoices[1] {
-		newSlug = "roguelike"
+	if u.syncingGameSelect {
+		return
+	}
+	newSlug, ok := u.labelToSlug[s]
+	if !ok || !launcher.ValidGameSlug(newSlug) {
+		newSlug = launcher.DefaultGameSlug
 	}
 	u.mu.Lock()
 	changed := u.prefs.GameSlug != newSlug
@@ -878,12 +986,12 @@ func (u *launcherUI) onGameChanged(s string) {
 	if changed {
 		u.resetUpdate()
 	}
-	u.root.SetPlaceHolder(u.tr("Select a separate %s game folder", profileLabel(newSlug)))
+	u.root.SetPlaceHolder(u.tr("Select a separate %s game folder", u.profileShortName(newSlug)))
 	if u.root.Text != newRoot {
 		u.root.SetText(newRoot)
 	}
 	if strings.TrimSpace(newRoot) == "" {
-		u.status.SetText(u.tr("Choose a separate %s folder in Setup", profileLabel(newSlug)))
+		u.status.SetText(u.tr("Choose a separate %s folder in Setup", u.profileShortName(newSlug)))
 	} else {
 		u.status.SetText(u.tr("Client folder selected · ready to update or verify"))
 	}
@@ -905,7 +1013,7 @@ func (u *launcherUI) switchScreen(name string) {
 		u.refreshAddons()
 	}
 	if name == "home" || name == "setup" {
-		if name == "setup" && u.setupStep != 1 && u.selectedGame() == "roguelike" && setupFolderMissing(u.selectedRoot()) {
+		if name == "setup" && u.setupStep != 1 && u.selectedGame() != launcher.DefaultGameSlug && setupFolderMissing(u.selectedRoot()) {
 			u.setSetupStep(1)
 		} else {
 			u.refreshSetup()
@@ -980,7 +1088,7 @@ func (u *launcherUI) clientRoot() (string, error) {
 	}
 	root := current.RootForProfile(current.GameSlug)
 	if strings.TrimSpace(root) == "" {
-		return "", errors.New(u.tr("Choose a separate %s folder in Setup", profileLabel(current.GameSlug)))
+		return "", errors.New(u.tr("Choose a separate %s folder in Setup", u.profileShortName(current.GameSlug)))
 	}
 	absolute, err := filepath.Abs(root)
 	if err != nil {
@@ -1199,8 +1307,12 @@ func (u *launcherUI) launchGame(testOnly bool) {
 		u.showErr(u.tr("Could not launch game"), err)
 		return
 	}
-	if profile == "roguelike" && launcher.PTRNeedsInstall(rootPath) {
-		u.showErr(u.tr("Could not launch game"), errors.New(u.tr("Update this PTR copy before playing.")))
+	if launcher.ProfileNeedsInstall(rootPath, profile) {
+		msg := u.tr("Update this copy before playing.")
+		if profile == launcher.PTRGameSlug {
+			msg = u.tr("Update this PTR copy before playing.")
+		}
+		u.showErr(u.tr("Could not launch game"), errors.New(msg))
 		return
 	}
 	u.launchAttempt++

@@ -14,15 +14,86 @@ import (
 
 const ptrInstallMarker = ".ebonhold-ptr-needs-update"
 
+// PendingInstallSlug returns the game slug that must complete its first update
+// in root before playing, or "" when no initial install is pending.
+func PendingInstallSlug(root string) string {
+	path := filepath.Join(root, ptrInstallMarker)
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		return PTRGameSlug
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return PTRGameSlug
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 256))
+	if err != nil {
+		return PTRGameSlug
+	}
+	slug := strings.TrimSpace(string(data))
+	if ValidGameSlug(slug) {
+		return slug
+	}
+	return PTRGameSlug
+}
+
 // PTRNeedsInstall reports whether a local Production copy still needs its first PTR update.
 func PTRNeedsInstall(root string) bool {
-	_, err := os.Lstat(filepath.Join(root, ptrInstallMarker))
-	return !errors.Is(err, os.ErrNotExist)
+	return PendingInstallSlug(root) == PTRGameSlug
+}
+
+// ProfileNeedsInstall reports whether root is a fresh copy awaiting its first update for gameSlug.
+func ProfileNeedsInstall(root, gameSlug string) bool {
+	pending := PendingInstallSlug(root)
+	return pending != "" && pending == gameSlug
+}
+
+func pendingInstallSlugIn(install *os.Root) (string, error) {
+	info, err := install.Lstat(ptrInstallMarker)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("unsafe pending install marker")
+	}
+	f, err := install.Open(ptrInstallMarker)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 256))
+	if err != nil {
+		return "", err
+	}
+	slug := strings.TrimSpace(string(data))
+	if ValidGameSlug(slug) {
+		return slug, nil
+	}
+	return PTRGameSlug, nil
 }
 
 // CopyClient makes an independent copy of a Production client for PTR.
 // The destination must not exist. The copy needs its first PTR update before Play.
 func CopyClient(ctx context.Context, source, destination string) error {
+	return CopyClientForProfile(ctx, source, destination, PTRGameSlug)
+}
+
+// CopyClientForProfile makes an independent copy of a Production client for gameSlug.
+// The destination must not exist. The copy needs its first update for gameSlug before Play.
+func CopyClientForProfile(ctx context.Context, source, destination, gameSlug string) error {
+	if gameSlug == "" {
+		gameSlug = PTRGameSlug
+	}
+	if !ValidGameSlug(gameSlug) || gameSlug == DefaultGameSlug {
+		return errors.New("invalid target game profile for client copy")
+	}
 	src, dst, entries, err := prepareClientCopy(source, destination)
 	if err != nil {
 		return err
@@ -42,7 +113,11 @@ func CopyClient(ctx context.Context, source, destination string) error {
 	}); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(stage, ptrInstallMarker), nil, 0600); err != nil {
+	var marker []byte
+	if gameSlug != PTRGameSlug {
+		marker = []byte(gameSlug + "\n")
+	}
+	if err := os.WriteFile(filepath.Join(stage, ptrInstallMarker), marker, 0600); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {

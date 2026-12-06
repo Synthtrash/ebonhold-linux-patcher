@@ -665,3 +665,71 @@ func TestOfflineManagedAddonRemovalRequiresConfirmation(t *testing.T) {
 		t.Fatalf("add-on folder remained after removal: %v", err)
 	}
 }
+
+func TestCheckRealmsDiscoversNewGameSlugAndPersistsIsolatedProfile(t *testing.T) {
+	fresh := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(fresh, "Data"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fresh, "Wow.exe"), []byte("wow"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	api := &windowTestAPI{
+		statusTestAPI: statusTestAPI{token: "valid-token"},
+		manifest: launcher.Manifest{
+			Success: true,
+			Data: launcher.ManifestData{
+				Games: []launcher.Game{
+					{Slug: launcher.DefaultGameSlug, Realmlist: "prod.example"},
+					{Slug: launcher.PTRGameSlug, Realmlist: "ptr.example"},
+					{Slug: "roguelike-fresh", Name: "Fresh Realm", Realmlist: "fresh.example"},
+				},
+			},
+		},
+	}
+	api.online.Store(true)
+
+	w, driver, production := openTestWindowWithToken(t, api, nil, "valid-token", nil)
+	prefsStore, err := launcher.NewPreferencesStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tapButton(t, w.Content(), "Setup")
+	tapButton(t, w.Content(), "Check realms")
+
+	const freshLabel = "Fresh Realm (roguelike-fresh)"
+	driver.until(t, "discovered fresh realm profile in Setup select", func() bool {
+		sel, ok := findControl(w.Content(), func(s *widget.Select) bool {
+			for _, opt := range s.Options {
+				if opt == freshLabel {
+					return true
+				}
+			}
+			return false
+		})
+		return ok && sel != nil
+	})
+
+	// Switch to the discovered profile on Home and assign its own folder in Setup.
+	tapButton(t, w.Content(), "Home")
+	tapButton(t, w.Content(), freshLabel)
+	tapButton(t, w.Content(), "Setup")
+	folderEntry, ok := findControl(w.Content(), func(e *widget.Entry) bool { return e.Text == "" })
+	if !ok {
+		t.Fatal("empty game folder entry for new profile not found")
+	}
+	folderEntry.SetText(fresh)
+
+	loaded, err := prefsStore.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.GameSlug != "roguelike-fresh" ||
+		loaded.ProductionRoot != production ||
+		loaded.RootForProfile("roguelike-fresh") != fresh ||
+		len(loaded.DiscoveredGames) != 3 {
+		t.Fatalf("persisted preferences = %+v", loaded)
+	}
+}
