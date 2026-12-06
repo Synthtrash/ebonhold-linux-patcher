@@ -1478,7 +1478,7 @@ func (u *launcherUI) launchGame(testOnly bool) {
 		return
 	}
 	requestLaunch := func() {
-		if settings.UpdateBeforePlay && !testOnly {
+		if settings.ShouldUpdateBeforePlay() && !testOnly && (&launcher.CredentialStore{Root: rootPath}).HasSavedSignIn() {
 			u.runUpdate(rootPath, profile, settings, false, func() {
 				if _, err := selectedGameExecutable(rootPath); err != nil {
 					u.showErr(u.tr("Could not launch game"), err)

@@ -45,13 +45,19 @@ type Preferences struct {
 }
 
 type GameSettings struct {
-	Language         string `json:"language,omitempty"`
-	ManageHD         bool   `json:"manage_hd,omitempty"`
-	HDCharacters     bool   `json:"hd_characters,omitempty"`
-	HDCreatures      bool   `json:"hd_creatures,omitempty"`
-	UpdateBeforePlay bool   `json:"update_before_play,omitempty"`
-	AutoLogin        bool   `json:"auto_login,omitempty"`
-	BottlesFlags     string `json:"bottles_flags,omitempty"`
+	Language             string `json:"language,omitempty"`
+	ManageHD             bool   `json:"manage_hd,omitempty"`
+	HDCharacters         bool   `json:"hd_characters,omitempty"`
+	HDCreatures          bool   `json:"hd_creatures,omitempty"`
+	SkipUpdateBeforePlay bool   `json:"skip_update_before_play,omitempty"`
+	AutoLogin            bool   `json:"auto_login,omitempty"`
+	BottlesFlags         string `json:"bottles_flags,omitempty"`
+}
+
+// ShouldUpdateBeforePlay reports whether Play runs a fast update check before
+// launching WoW (enabled by default; opt out via SkipUpdateBeforePlay).
+func (s GameSettings) ShouldUpdateBeforePlay() bool {
+	return !s.SkipUpdateBeforePlay
 }
 
 // BottlesArguments returns one game argument per line, preserving internal spaces.

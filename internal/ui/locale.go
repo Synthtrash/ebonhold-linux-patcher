@@ -78,6 +78,7 @@ var frenchText = map[string]string{
 	"Settings saved.":                                         "Paramètres enregistrés.",
 	"Settings saved. Update files to apply game changes.":     "Paramètres enregistrés. Les réglages du jeu prendront effet à la prochaine mise à jour de ce profil.",
 	"Check for updates before Play":                          "Mettre à jour avant de jouer",
+	"Checking for updates…":                                  "Recherche de mises à jour…",
 	"Auto-login to WoW":                                      "Connexion automatique à WoW",
 	launcher.AutoLoginWarning:                                "Se connecte automatiquement à WoW avec vos identifiants mémorisés. Transmis en ligne de commande : désactivez sur un PC partagé.",
 	"No saved launcher password for this profile yet. Sign in with Remember launcher password checked to use auto-login.": "Aucun mot de passe mémorisé pour ce profil. Connectez-vous avec « Mémoriser le mot de passe du lanceur » coché pour activer la connexion automatique.",
