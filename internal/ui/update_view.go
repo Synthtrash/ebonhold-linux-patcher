@@ -138,12 +138,18 @@ func (u *launcherUI) runUpdate(rootPath, profile string, settings launcher.GameS
 	u.updateResult = launcher.UpdateResult{}
 	u.downloadStarted = time.Time{}
 	u.updateFiles.reset(u.tr("Checking game files…"))
-	u.status.SetText(u.tr("Signing in and loading game manifest…"))
+	if afterUpdate != nil {
+		u.status.SetText(u.tr("Checking for updates…"))
+	} else {
+		u.status.SetText(u.tr("Signing in and loading game manifest…"))
+	}
 	u.progressText.SetText(u.tr("Loading manifest…"))
 	u.progress.SetValue(0)
 	u.cancelUpdateBtn.Enable()
 	u.refreshSetup()
-	u.switchScreen("update")
+	if afterUpdate == nil {
+		u.switchScreen("update")
+	}
 	go func() {
 		defer opCancel()
 		updateAuth := u.newAuthenticator(profile, rootPath, verify)
@@ -186,6 +192,7 @@ func (u *launcherUI) runUpdate(rootPath, profile string, settings launcher.GameS
 			u.applyDiscoveredGames(games)
 			u.refreshAfterSignIn()
 		})
+		switchedToUpdate := afterUpdate == nil
 		up := launcher.NewUpdater(u.api, updateAuth, rootPath)
 		opts := launcher.UpdateOptions{GameSlug: profile, Verify: verify, Language: settings.Language, ManageHD: settings.ManageHD, HDCharacters: settings.HDCharacters, HDCreatures: settings.HDCreatures}
 		result, e := up.Run(opCtx, manifest, token, opts, func(p launcher.Progress) {
@@ -198,6 +205,10 @@ func (u *launcherUI) runUpdate(rootPath, profile string, settings launcher.GameS
 					}
 					return
 				case "plan":
+					if !switchedToUpdate {
+						switchedToUpdate = true
+						u.switchScreen("update")
+					}
 					u.updateFiles.record(p.Path, fileQueued, "")
 				case "download_progress":
 					if u.downloadStarted.IsZero() {
@@ -354,7 +365,7 @@ func (u *launcherUI) refreshUpdateUI() {
 	profile := u.prefs.GameSlug
 	target := u.prefs.LaunchTargetForProfile(u.prefs.GameSlug)
 	canPlay := u.prefs.ValidateLaunchTargetForProfile(u.prefs.GameSlug, target) == nil
-	updateBeforePlay := u.prefs.GameSettingsForProfile(profile).UpdateBeforePlay
+	updateBeforePlay := u.prefs.GameSettingsForProfile(profile).ShouldUpdateBeforePlay()
 	u.mu.Unlock()
 	ptrNeedsInstall := clientReady && launcher.ProfileNeedsInstall(rootPath, profile)
 	waitingForSignIn := clientReady && !u.updateInProgress && (!u.sessionChecked || u.signInNeeded)
@@ -517,7 +528,7 @@ func (u *launcherUI) refreshUpdateUI() {
 		u.signOutButton.Hide()
 	}
 	setEnabled(u.signOutButton, !busy)
-	if clientReady && canPlay && !ptrNeedsInstall && (!waitingForSignIn || !updateBeforePlay) {
+	if clientReady && canPlay && !ptrNeedsInstall {
 		u.playButton.Show()
 	} else {
 		u.playButton.Hide()

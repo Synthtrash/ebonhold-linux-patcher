@@ -43,7 +43,7 @@ func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manage
 	gameNotice := widget.NewLabel(tr("Game language and HD changes apply when you update. The realm's official language and support are English."))
 	gameNotice.Wrapping = fyne.TextWrapWord
 	updateBeforePlay := widget.NewCheck(tr("Check for updates before Play"), nil)
-	updateBeforePlay.SetChecked(game.UpdateBeforePlay)
+	updateBeforePlay.SetChecked(game.ShouldUpdateBeforePlay())
 	editCVars := widget.NewButton(tr("Game CVars…"), func() { showGameCVars(w, tr, profileName, applyCVars) })
 	startupPanel := settingsSectionPanel(tr("STARTUP"), container.NewBorder(nil, nil, nil, editCVars, updateBeforePlay))
 	launch := container.New(layout.NewCustomPaddedVBoxLayout(10), startupPanel)
@@ -148,7 +148,7 @@ func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manage
 		game.ManageHD = manageHD.Checked
 		game.HDCharacters = manageHD.Checked && hdCharacters.Checked
 		game.HDCreatures = manageHD.Checked && hdCreatures.Checked
-		game.UpdateBeforePlay = updateBeforePlay.Checked
+		game.SkipUpdateBeforePlay = !updateBeforePlay.Checked
 		if strings.HasPrefix(manager, "bottles-") {
 			game.AutoLogin = autoLogin.Checked
 			game.BottlesFlags = flags.Text

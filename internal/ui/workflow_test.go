@@ -238,8 +238,23 @@ esac
 	settings = w.Canvas().Overlays().Top()
 	check, ok := findControl(settings, func(check *widget.Check) bool { return check.Text == "Check for updates before Play" })
 	if !ok {
-		t.Fatal("optional update check is missing from Settings")
+		t.Fatal("update-before-Play option is missing from Settings")
 	}
+	if !check.Checked {
+		t.Fatal("Check for updates before Play should be enabled by default")
+	}
+	// Opting out skips manifest checks on Play even when signed in.
+	test.Tap(check)
+	tapButton(t, settings, "Save")
+	tapButton(t, w.Content(), "Play")
+	expectLaunch("patch missing")
+	if got := api.manifestRequests.Load(); got != 0 {
+		t.Fatalf("Play made %d manifest requests with update-before-Play disabled", got)
+	}
+	// Re-enabling runs the pre-launch check on Play, but not on Setup Test launch.
+	tapButton(t, w.Content(), "Settings")
+	settings = w.Canvas().Overlays().Top()
+	check, _ = findControl(settings, func(check *widget.Check) bool { return check.Text == "Check for updates before Play" })
 	test.Tap(check)
 	tapButton(t, settings, "Save")
 	tapButton(t, w.Content(), "Setup")

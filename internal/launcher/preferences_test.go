@@ -227,7 +227,7 @@ func TestExtraProfileStorageIsolationAndCopyOnWrite(t *testing.T) {
 		t.Fatal("extra profile accepted Production Steam shortcut")
 	}
 	prefs.SetLaunchTargetForProfile("roguelike-fresh", LaunchTarget{Manager: "steam", ID: "300"})
-	prefs.SetGameSettingsForProfile("roguelike-fresh", GameSettings{Language: "deDE", UpdateBeforePlay: true})
+	prefs.SetGameSettingsForProfile("roguelike-fresh", GameSettings{Language: "deDE", SkipUpdateBeforePlay: true})
 	prefs.GameSlug = "roguelike-fresh"
 
 	if err := store.Save(prefs); err != nil {
@@ -242,8 +242,11 @@ func TestExtraProfileStorageIsolationAndCopyOnWrite(t *testing.T) {
 	}
 	if loaded.RootForProfile("roguelike-fresh") != fresh ||
 		loaded.LaunchTargetForProfile("roguelike-fresh") != (LaunchTarget{Manager: "steam", ID: "300"}) ||
-		!loaded.GameSettingsForProfile("roguelike-fresh").UpdateBeforePlay {
+		loaded.GameSettingsForProfile("roguelike-fresh").ShouldUpdateBeforePlay() {
 		t.Fatalf("extra profile fields not preserved: %+v", loaded)
+	}
+	if !loaded.GameSettingsForProfile(DefaultGameSlug).ShouldUpdateBeforePlay() {
+		t.Fatal("default GameSettings should enable update check before Play")
 	}
 }
 
