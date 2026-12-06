@@ -79,7 +79,7 @@ var frenchText = map[string]string{
 	"Settings saved. Update files to apply game changes.":     "Paramètres enregistrés. Les réglages du jeu prendront effet à la prochaine mise à jour de ce profil.",
 	"Check for updates before Play":                          "Mettre à jour avant de jouer",
 	"Auto-login to WoW":                                      "Connexion automatique à WoW",
-	launcher.AutoLoginWarning:                                "Utilise vos identifiants mémorisés pour vous connecter automatiquement à WoW. Les arguments de ligne de commande peuvent être visibles par d’autres processus sous Linux : désactivez cette option sur un PC partagé.",
+	launcher.AutoLoginWarning:                                "Se connecte automatiquement à WoW avec vos identifiants mémorisés. Transmis en ligne de commande : désactivez sur un PC partagé.",
 	"No saved launcher password for this profile yet. Sign in with Remember launcher password checked to use auto-login.": "Aucun mot de passe mémorisé pour ce profil. Connectez-vous avec « Mémoriser le mot de passe du lanceur » coché pour activer la connexion automatique.",
 	"BOTTLES":                                                "BOTTLES",
 	"Bottles game arguments":                                 "Arguments de lancement pour Bottles",
@@ -135,7 +135,7 @@ var frenchText = map[string]string{
 
 	"Use your Project Ebonhold account to update files.": "Utilisez votre compte Project Ebonhold pour mettre les fichiers à jour.",
 	"This signs you in for updates and add-ons. Sign in to WoW separately.": "Cette connexion sert aux mises à jour et aux extensions. Connectez-vous séparément dans WoW.",
-	"This signs you in for updates and add-ons. Enable Auto-login below to also sign in to WoW.": "Cette connexion sert aux mises à jour et aux extensions. Activez la connexion automatique ci-dessous pour vous connecter aussi à WoW.",
+	"Encrypted locally, but readable by apps running as you (and passed on the WoW command line with Auto-login). Leave off on shared PCs.": "Chiffré localement, mais lisible par vos applications (et transmis en ligne de commande à WoW avec la connexion automatique). Désactivez sur un PC partagé.",
 	"Remember launcher password":                       "Mémoriser le mot de passe du lanceur",
 	launcher.RememberPasswordWarning: "Votre mot de passe est chiffré avec une clé stockée en dehors du dossier du jeu. Les applications lancées sous votre compte peuvent toujours le lire, tout comme une personne qui possède les deux fichiers. Ne cochez pas cette case sur un ordinateur partagé.",
 	"Sign out…":                 "Se déconnecter…",

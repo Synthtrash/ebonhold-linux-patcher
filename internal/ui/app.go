@@ -137,25 +137,20 @@ func (p loginPrompt) PromptLogin(ctx context.Context, allowRemember bool) (launc
 		user, pass := widget.NewEntry(), widget.NewPasswordEntry()
 		user.SetPlaceHolder(p.tr("Username"))
 		pass.SetPlaceHolder(p.tr("Password"))
-		noteText := "This signs you in for updates and add-ons. Sign in to WoW separately."
-		if allowRemember && p.allowAutoLogin {
-			noteText = "This signs you in for updates and add-ons. Enable Auto-login below to also sign in to WoW."
-		}
-		note := wrappedLabel(p.tr(noteText))
 		items := []*widget.FormItem{
 			widget.NewFormItem(p.tr("Username"), user),
 			widget.NewFormItem(p.tr("Password"), pass),
-			widget.NewFormItem("", note),
+		}
+		if !(allowRemember && p.allowAutoLogin) {
+			note := wrappedLabel(p.tr("This signs you in for updates and add-ons. Sign in to WoW separately."))
+			items = append(items, widget.NewFormItem("", note))
 		}
 		remember := widget.NewCheck(p.tr("Remember launcher password"), nil)
 		autoLogin := widget.NewCheck(p.tr("Auto-login to WoW"), nil)
 		autoLogin.Disable()
 		height := float32(265)
 		if allowRemember {
-			warning := wrappedLabel(p.tr(launcher.RememberPasswordWarning))
-			warning.Importance = widget.WarningImportance
-			items = append(items, widget.NewFormItem("", remember), widget.NewFormItem("", warning))
-			height = 385
+			items = append(items, widget.NewFormItem("", remember))
 			if p.allowAutoLogin {
 				remember.OnChanged = func(checked bool) {
 					if checked {
@@ -168,10 +163,15 @@ func (p loginPrompt) PromptLogin(ctx context.Context, allowRemember bool) (launc
 						autoLogin.Disable()
 					}
 				}
-				autoLoginNote := wrappedLabel(p.tr(launcher.AutoLoginWarning))
-				autoLoginNote.Importance = widget.LowImportance
-				items = append(items, widget.NewFormItem("", autoLogin), widget.NewFormItem("", autoLoginNote))
-				height = 485
+				warning := wrappedLabel(p.tr("Encrypted locally, but readable by apps running as you (and passed on the WoW command line with Auto-login). Leave off on shared PCs."))
+				warning.Importance = widget.WarningImportance
+				items = append(items, widget.NewFormItem("", autoLogin), widget.NewFormItem("", warning))
+				height = 335
+			} else {
+				warning := wrappedLabel(p.tr(launcher.RememberPasswordWarning))
+				warning.Importance = widget.WarningImportance
+				items = append(items, widget.NewFormItem("", warning))
+				height = 385
 			}
 		}
 		d := dialog.NewForm(p.tr("Sign in"), p.tr("Sign in"), p.tr("Cancel"), items, func(ok bool) {

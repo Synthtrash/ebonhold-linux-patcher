@@ -20,7 +20,7 @@ const legacyPasswordFile = "credentials.json"
 const tokenFile = ".updaterToken"
 
 const RememberPasswordWarning = "Your password is encrypted with a key kept outside the game folder. Apps running as you or anyone with both files can still read it. Leave this off on shared computers."
-const AutoLoginWarning = "Uses your remembered launcher sign-in to log into WoW automatically. Command-line arguments can be visible to other processes on Linux — leave this off on shared PCs."
+const AutoLoginWarning = "Logs into WoW automatically using your saved login. Passed via command line — leave off on shared PCs."
 
 func (s *CredentialStore) Token() (string, error) {
 	install, err := openInstallation(s.Root)
