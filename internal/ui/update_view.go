@@ -133,21 +133,22 @@ func (u *launcherUI) runUpdate(rootPath, profile string, settings launcher.GameS
 	u.mu.Lock()
 	u.updateCancel = opCancel
 	u.mu.Unlock()
-	u.updateHasRun, u.updateInProgress, u.updateFailed, u.updateVerify, u.updateCanceled = true, true, false, verify, false
-	u.updateError = ""
-	u.updateResult = launcher.UpdateResult{}
+	quiet := afterUpdate != nil
+	u.updateInProgress = true
+	u.updateQuietCheck = quiet
 	u.downloadStarted = time.Time{}
-	u.updateFiles.reset(u.tr("Checking game files…"))
-	if afterUpdate != nil {
-		u.status.SetText(u.tr("Checking for updates…"))
-	} else {
+	if !quiet {
+		u.updateHasRun, u.updateFailed, u.updateVerify, u.updateCanceled = true, false, verify, false
+		u.updateError = ""
+		u.updateResult = launcher.UpdateResult{}
+		u.updateFiles.reset(u.tr("Checking game files…"))
 		u.status.SetText(u.tr("Signing in and loading game manifest…"))
 	}
 	u.progressText.SetText(u.tr("Loading manifest…"))
 	u.progress.SetValue(0)
 	u.cancelUpdateBtn.Enable()
 	u.refreshSetup()
-	if afterUpdate == nil {
+	if !quiet {
 		u.switchScreen("update")
 	}
 	go func() {
@@ -162,9 +163,11 @@ func (u *launcherUI) runUpdate(rootPath, profile string, settings launcher.GameS
 				u.updateCancel = nil
 				u.mu.Unlock()
 				u.updateInProgress = false
+				u.updateQuietCheck = false
 				if canceled {
-					u.updateHasRun, u.updateFailed, u.updateCanceled = false, false, true
+					u.updateHasRun, u.updateFailed, u.updateVerify, u.updateCanceled = false, false, verify, true
 					u.updateError = ""
+					u.updateResult = launcher.UpdateResult{}
 					msg := u.tr("Update canceled.")
 					if verify {
 						msg = u.tr("Verification canceled.")
@@ -174,7 +177,9 @@ func (u *launcherUI) runUpdate(rootPath, profile string, settings launcher.GameS
 					u.refreshSetup()
 					return
 				}
-				u.updateFailed, u.updateError = true, details
+				u.updateHasRun, u.updateFailed, u.updateVerify, u.updateCanceled = true, true, verify, false
+				u.updateError = details
+				u.updateResult = launcher.UpdateResult{}
 				if verify {
 					u.updateFiles.reset(u.tr("No verification results."))
 				} else {
@@ -190,9 +195,11 @@ func (u *launcherUI) runUpdate(rootPath, profile string, settings launcher.GameS
 		games := manifest.Data.Games
 		u.post(func() {
 			u.applyDiscoveredGames(games)
-			u.refreshAfterSignIn()
+			if !quiet || u.signInNeeded || !u.sessionChecked {
+				u.refreshAfterSignIn()
+			}
 		})
-		switchedToUpdate := afterUpdate == nil
+		switchedToUpdate := !quiet
 		up := launcher.NewUpdater(u.api, updateAuth, rootPath)
 		opts := launcher.UpdateOptions{GameSlug: profile, Verify: verify, Language: settings.Language, ManageHD: settings.ManageHD, HDCharacters: settings.HDCharacters, HDCreatures: settings.HDCreatures}
 		result, e := up.Run(opCtx, manifest, token, opts, func(p launcher.Progress) {
@@ -207,6 +214,12 @@ func (u *launcherUI) runUpdate(rootPath, profile string, settings launcher.GameS
 				case "plan":
 					if !switchedToUpdate {
 						switchedToUpdate = true
+						u.updateQuietCheck = false
+						u.updateHasRun, u.updateFailed, u.updateVerify, u.updateCanceled = true, false, verify, false
+						u.updateError = ""
+						u.updateResult = launcher.UpdateResult{}
+						u.updateFiles.reset(u.tr("Checking game files…"))
+						u.refreshSetup()
 						u.switchScreen("update")
 					}
 					u.updateFiles.record(p.Path, fileQueued, "")
@@ -255,19 +268,33 @@ func (u *launcherUI) runUpdate(rootPath, profile string, settings launcher.GameS
 			u.mu.Lock()
 			u.updateCancel = nil
 			u.mu.Unlock()
+			wasQuiet := u.updateQuietCheck
+			u.updateQuietCheck = false
 			if canceled {
-				u.updateInProgress, u.updateFailed, u.updateHasRun, u.updateCanceled = false, false, false, true
+				u.updateInProgress, u.updateFailed, u.updateHasRun, u.updateVerify, u.updateCanceled = false, false, false, verify, true
 				u.updateError = ""
+				u.updateResult = launcher.UpdateResult{}
 				msg := u.tr("Update canceled.")
 				if verify {
 					msg = u.tr("Verification canceled.")
 				}
-				if len(u.updateFiles.rows) == 0 {
-					u.updateFiles.showSummary(msg)
+				if wasQuiet || len(u.updateFiles.rows) == 0 {
+					u.updateFiles.reset(msg)
 				}
 				u.status.SetText(msg)
 				u.refreshSetup()
 				return
+			}
+			if e == nil && wasQuiet && !u.updateFailed && !result.FilesUpdated && !result.RealmlistUpdated {
+				u.updateInProgress = false
+				if afterUpdate != nil && u.windowCtx.Err() == nil {
+					afterUpdate()
+				}
+				u.refreshSetup()
+				return
+			}
+			if wasQuiet {
+				u.updateFiles.reset(u.tr("No files changed."))
 			}
 			if len(u.updateFiles.rows) == 0 {
 				switch {
@@ -293,6 +320,7 @@ func (u *launcherUI) runUpdate(rootPath, profile string, settings launcher.GameS
 			u.updateInProgress, u.updateFailed, u.updateVerify, u.updateCanceled = false, e != nil, verify, false
 			u.updateError = ""
 			if e != nil {
+				u.updateHasRun = true
 				title := u.tr("Update failed")
 				if verify {
 					if len(result.FailedFiles) != 0 {
@@ -309,6 +337,7 @@ func (u *launcherUI) runUpdate(rootPath, profile string, settings launcher.GameS
 				}
 				return
 			}
+			u.updateHasRun = true
 			switch {
 			case verify:
 				u.status.SetText(u.tr("Verification complete · checked %d, missing %d, mismatched %d", result.Checked, result.Missing, result.Mismatched))
@@ -371,11 +400,11 @@ func (u *launcherUI) refreshUpdateUI() {
 	waitingForSignIn := clientReady && !u.updateInProgress && (!u.sessionChecked || u.signInNeeded)
 	noChanges := false
 	switch {
-	case u.updateInProgress && u.updateVerify:
+	case u.updateInProgress && !u.updateQuietCheck && u.updateVerify:
 		u.updateState.Text, u.updateState.Color = u.tr("VERIFICATION IN PROGRESS"), hexColor(colorBlue)
 		u.homeHeading.SetText(u.tr("Verifying game files"))
 		u.homeDescription.SetText(u.tr("Verify checks files without changing them."))
-	case u.updateInProgress:
+	case u.updateInProgress && !u.updateQuietCheck:
 		u.updateState.Text, u.updateState.Color = u.tr("UPDATE IN PROGRESS"), hexColor(colorBlue)
 		u.homeHeading.SetText(u.tr("Updating Ebonhold"))
 		u.homeDescription.SetText(u.tr("Wait for the update to finish before playing."))
@@ -444,12 +473,12 @@ func (u *launcherUI) refreshUpdateUI() {
 	} else {
 		u.homeDescriptionRow.Show()
 	}
-	if waitingForSignIn || noChanges || (canPlay && !ptrNeedsInstall && !u.updateInProgress && !u.updateHasRun) {
+	if waitingForSignIn || noChanges || (canPlay && !ptrNeedsInstall && (!u.updateInProgress || u.updateQuietCheck) && !u.updateHasRun) {
 		u.updateState.Hide()
 	} else {
 		u.updateState.Show()
 	}
-	redundantReady := canPlay && !ptrNeedsInstall && !u.updateInProgress && !u.updateHasRun &&
+	redundantReady := canPlay && !ptrNeedsInstall && (!u.updateInProgress || u.updateQuietCheck) && !u.updateHasRun &&
 		u.status.Text == u.tr("Client folder selected · ready to update or verify")
 	if waitingForSignIn || redundantReady {
 		u.statusRow.Hide()
