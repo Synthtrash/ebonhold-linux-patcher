@@ -28,6 +28,8 @@ func (u *launcherUI) buildSetupView() fyne.CanvasObject {
 		widget.NewButton(u.tr("I need to install it"), func() { showInstallHelp(u.w, u.tr) }),
 	)
 	u.copyPTR = widget.NewButton(u.tr("Create PTR copy…"), u.onCopyPTRTapped)
+	u.setupRefreshRealmsBtn = widget.NewButton(u.tr("Check realms"), u.onRefreshRealmsTapped)
+	u.setupRefreshRealmsBtn.Importance = widget.LowImportance
 
 	u.gameExecutableInfo = widget.NewLabel(u.tr("Choose a folder containing Data/ and Wow.exe"))
 	u.gameExecutableInfo.Wrapping = fyne.TextWrapWord
@@ -71,7 +73,10 @@ func (u *launcherUI) buildSetupView() fyne.CanvasObject {
 		u.gameExecutableInfo,
 		container.NewGridWithColumns(2,
 			u.searchFolders,
-			container.NewVBox(widget.NewLabel(u.tr("Game profile")), u.game),
+			container.NewVBox(
+				container.NewBorder(nil, nil, nil, u.setupRefreshRealmsBtn, widget.NewLabel(u.tr("Game profile"))),
+				u.game,
+			),
 		),
 		u.copyPTR,
 	)
@@ -360,9 +365,10 @@ func (u *launcherUI) findGameFolder() {
 
 func (u *launcherUI) offerPTRCopy() bool {
 	u.mu.Lock()
-	profile, production, ptr := u.prefs.GameSlug, u.prefs.ProductionRoot, u.prefs.PTRRoot
+	profile, production := u.prefs.GameSlug, u.prefs.ProductionRoot
+	activeRoot := u.prefs.RootForProfile(profile)
 	u.mu.Unlock()
-	return profile == "roguelike" && strings.TrimSpace(production) != "" && setupFolderMissing(ptr)
+	return profile != launcher.DefaultGameSlug && strings.TrimSpace(production) != "" && setupFolderMissing(activeRoot)
 }
 
 func (u *launcherUI) onCopyPTRTapped() {
@@ -373,8 +379,11 @@ func (u *launcherUI) onCopyPTRTapped() {
 		return
 	}
 	u.mu.Lock()
+	targetProfile := u.prefs.GameSlug
 	original := u.prefs.ProductionRoot
 	u.mu.Unlock()
+	isPTR := targetProfile == launcher.PTRGameSlug
+	profileName := u.profileShortName(targetProfile)
 	source, err := filepath.Abs(original)
 	if original == "" || err != nil {
 		u.setupNotice.SetText(u.tr("Choose the Production client folder in Setup."))
@@ -389,21 +398,33 @@ func (u *launcherUI) onCopyPTRTapped() {
 			return
 		}
 		opCtx, opCancel := context.WithCancel(u.windowCtx)
-		u.setCopyActivity("Copying game files for PTR…", opCancel)
+		if isPTR {
+			u.setCopyActivity("Copying game files for PTR…", opCancel)
+		} else {
+			u.setCopyActivity(u.tr("Copying game files for %s…", profileName), opCancel)
+		}
 		u.copyWork.Add(1)
 		go func() {
 			defer u.copyWork.Done()
 			defer opCancel()
-			err := launcher.CopyClient(opCtx, source, path)
+			err := launcher.CopyClientForProfile(opCtx, source, path, targetProfile)
 			canceled := errors.Is(err, context.Canceled)
 			u.post(func() {
 				u.setCopyActivity("", nil)
 				if canceled {
-					u.setupNotice.SetText(u.tr("PTR copy canceled."))
+					if isPTR {
+						u.setupNotice.SetText(u.tr("PTR copy canceled."))
+					} else {
+						u.setupNotice.SetText(u.tr("Client copy canceled."))
+					}
 					return
 				}
 				if err != nil {
-					u.setupNotice.SetText(u.tr("Could not create PTR copy") + ": " + u.tr(err.Error()))
+					if isPTR {
+						u.setupNotice.SetText(u.tr("Could not create PTR copy") + ": " + u.tr(err.Error()))
+					} else {
+						u.setupNotice.SetText(u.tr("Could not create client copy") + ": " + u.tr(err.Error()))
+					}
 					return
 				}
 				if u.selectedRoot() == path {
@@ -414,35 +435,62 @@ func (u *launcherUI) onCopyPTRTapped() {
 					u.root.SetText(path)
 				}
 				if u.selectedRoot() != path {
-					u.setupNotice.SetText(u.tr("PTR copy created. Choose its folder to finish setup."))
+					if isPTR {
+						u.setupNotice.SetText(u.tr("PTR copy created. Choose its folder to finish setup."))
+					} else {
+						u.setupNotice.SetText(u.tr("Client copy created. Choose its folder to finish setup."))
+					}
 					return
 				}
-				u.setupNotice.SetText(u.tr("PTR copy ready. Install PTR from Home before playing."))
+				if isPTR {
+					u.setupNotice.SetText(u.tr("PTR copy ready. Install PTR from Home before playing."))
+				} else {
+					u.setupNotice.SetText(u.tr("Copy ready. Install %s from Home before playing.", profileName))
+				}
 			})
 		}()
 	}
 	destination := widget.NewEntry()
 	suggested := u.selectedRoot()
 	if !filepath.IsAbs(suggested) {
-		suggested = filepath.Join(filepath.Dir(source), "Ebonhold-PTR")
+		if isPTR {
+			suggested = filepath.Join(filepath.Dir(source), "Ebonhold-PTR")
+		} else {
+			suggested = filepath.Join(filepath.Dir(source), "Ebonhold-"+targetProfile)
+		}
 	}
 	destination.SetText(suggested)
 	destination.Validator = func(text string) error {
 		if !filepath.IsAbs(strings.TrimSpace(text)) {
-			return errors.New(u.tr("Enter the full path to a new PTR folder."))
+			if isPTR {
+				return errors.New(u.tr("Enter the full path to a new PTR folder."))
+			}
+			return errors.New(u.tr("Enter the full path to a new game folder."))
 		}
 		return nil
 	}
-	form := dialog.NewForm(u.tr("Create PTR copy"), u.tr("Check space"), u.tr("Cancel"), []*widget.FormItem{
+	dialogTitle := u.tr("Create PTR copy")
+	folderLabel := u.tr("PTR folder")
+	destLabel := u.tr("PTR destination")
+	checkingSpaceMsg := "Checking space for the PTR copy…"
+	firstUpdateHint := u.tr("The first PTR update may need more space.")
+	if !isPTR {
+		dialogTitle = u.tr("Create %s copy", profileName)
+		folderLabel = u.tr("%s folder", profileName)
+		destLabel = u.tr("%s destination", profileName)
+		checkingSpaceMsg = u.tr("Checking space for the %s copy…", profileName)
+		firstUpdateHint = u.tr("The first update may need more space.")
+	}
+	form := dialog.NewForm(dialogTitle, u.tr("Check space"), u.tr("Cancel"), []*widget.FormItem{
 		widget.NewFormItem("", wrappedLabel(u.tr("Choose a new folder for the base game files. Your existing game files and sign-in stay untouched."))),
-		widget.NewFormItem(u.tr("PTR folder"), destination),
+		widget.NewFormItem(folderLabel, destination),
 	}, func(ok bool) {
 		if !ok || !canCopy() {
 			return
 		}
 		path := filepath.Clean(strings.TrimSpace(destination.Text))
 		opCtx, opCancel := context.WithCancel(u.windowCtx)
-		u.setCopyActivity("Checking space for the PTR copy…", opCancel)
+		u.setCopyActivity(checkingSpaceMsg, opCancel)
 		u.copyWork.Add(1)
 		go func() {
 			defer u.copyWork.Done()
@@ -452,7 +500,11 @@ func (u *launcherUI) onCopyPTRTapped() {
 			u.post(func() {
 				u.setCopyActivity("", nil)
 				if canceled {
-					u.setupNotice.SetText(u.tr("PTR copy canceled."))
+					if isPTR {
+						u.setupNotice.SetText(u.tr("PTR copy canceled."))
+					} else {
+						u.setupNotice.SetText(u.tr("Client copy canceled."))
+					}
 					return
 				}
 				if err != nil {
@@ -464,18 +516,18 @@ func (u *launcherUI) onCopyPTRTapped() {
 				}
 				folder := widget.NewLabel(path)
 				folder.Wrapping = fyne.TextWrapBreak
-				space := container.NewVBox(wrappedLabel(u.tr("PTR destination")), folder,
+				space := container.NewVBox(wrappedLabel(destLabel), folder,
 					wrappedLabel(u.tr("Estimated copy: %s\nFree on this drive: %s", copySize(needed), copySize(available))))
 				size := fyne.NewSize(min(580, u.w.Canvas().Size().Width-32), min(315, u.w.Canvas().Size().Height-32))
 				if needed > available {
 					space.Add(wrappedLabel(u.tr("Not enough space. Choose a new folder on a drive with more free space.")))
-					d := dialog.NewCustom(u.tr("Create PTR copy"), u.tr("Close"), container.NewVScroll(space), u.w)
+					d := dialog.NewCustom(dialogTitle, u.tr("Close"), container.NewVScroll(space), u.w)
 					d.Resize(size)
 					d.Show()
 					return
 				}
-				space.Add(wrappedLabel(u.tr("The first PTR update may need more space.")))
-				d := dialog.NewCustomConfirm(u.tr("Create PTR copy"), u.tr("Create copy"), u.tr("Cancel"), container.NewVScroll(space), func(ok bool) {
+				space.Add(wrappedLabel(firstUpdateHint))
+				d := dialog.NewCustomConfirm(dialogTitle, u.tr("Create copy"), u.tr("Cancel"), container.NewVScroll(space), func(ok bool) {
 					if ok {
 						beginCopy(path)
 					}
@@ -549,6 +601,11 @@ func (u *launcherUI) refreshSetup() {
 	u.mu.Unlock()
 	canCopy := u.offerPTRCopy()
 	if canCopy {
+		if u.selectedGame() == launcher.PTRGameSlug {
+			u.copyPTR.SetText(u.tr("Create PTR copy…"))
+		} else {
+			u.copyPTR.SetText(u.tr("Create %s copy…", u.profileShortName(u.selectedGame())))
+		}
 		u.copyPTR.Show()
 		setEnabled(u.copyPTR, !busy)
 	} else {
@@ -570,14 +627,15 @@ func (u *launcherUI) refreshSetup() {
 		u.gameExecutableInfo.Show()
 	}
 	u.reviewFolderReady = executableErr == nil
-	needsPTRInstall := u.reviewFolderReady && u.selectedGame() == "roguelike" && launcher.PTRNeedsInstall(rootPath)
+	profile := u.selectedGame()
+	needsPTRInstall := u.reviewFolderReady && launcher.ProfileNeedsInstall(rootPath, profile)
 	if u.reviewFolderReady && u.reviewLaunchReady && !needsPTRInstall {
 		u.testLaunch.Show()
 	} else {
 		u.testLaunch.Hide()
 	}
 	setEnabled(u.testLaunch, !busy)
-	newInstall := !u.reviewFolderReady && (u.selectedGame() != "roguelike" || !canCopy)
+	newInstall := !u.reviewFolderReady && (profile == launcher.DefaultGameSlug || !canCopy)
 	if newInstall {
 		u.firstRunChoices.Show()
 		u.searchFolders.Hide()
@@ -692,12 +750,22 @@ func (u *launcherUI) refreshSetup() {
 			u.reviewNext.SetText(u.managerLaunchHint(key))
 			next = launchTargetTitle(u.tr, key)
 		case needsPTRInstall:
-			u.reviewTitle.SetText(u.tr("Update this PTR copy before playing."))
-			message := u.tr("On Home, sign in if asked and choose Install PTR.")
-			if key == "" {
-				message += " " + u.tr("Then start the game from your usual app.")
+			if profile == launcher.PTRGameSlug {
+				u.reviewTitle.SetText(u.tr("Update this PTR copy before playing."))
+				message := u.tr("On Home, sign in if asked and choose Install PTR.")
+				if key == "" {
+					message += " " + u.tr("Then start the game from your usual app.")
+				}
+				u.reviewNext.SetText(message)
+			} else {
+				name := u.profileShortName(profile)
+				u.reviewTitle.SetText(u.tr("Update this %s copy before playing.", name))
+				message := u.tr("On Home, sign in if asked and choose Install %s.", name)
+				if key == "" {
+					message += " " + u.tr("Then start the game from your usual app.")
+				}
+				u.reviewNext.SetText(message)
 			}
-			u.reviewNext.SetText(message)
 		case key == "":
 			u.reviewTitle.SetText(u.tr("Ready to update"))
 			u.reviewNext.SetText(u.tr("On Home, sign in if asked and choose Update files.") + " " + u.tr("Then start the game from your usual app."))

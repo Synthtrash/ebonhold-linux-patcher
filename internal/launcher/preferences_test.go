@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -25,7 +26,7 @@ func TestPreferencesSaveAndLoadPrivateFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := store.Load()
-	if err != nil || got != want {
+	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("Load() = %+v, %v; want %+v", got, err, want)
 	}
 	dir, err := os.Stat(filepath.Dir(path))
@@ -176,5 +177,72 @@ func TestManagerPresetsIncludeClientDirectoryAndQuotePaths(t *testing.T) {
 	nativeBottles := (LaunchTarget{Manager: "bottles-native", ID: bottle}).Preset(launcherPath, clientRoot, "roguelike")
 	if !strings.Contains(nativeBottles, "-e "+shellQuote(filepath.Join(clientRoot, "Wow.exe"))) {
 		t.Fatalf("native Bottles preset does not use the selected game's executable: %q", nativeBottles)
+	}
+}
+
+func TestExtraProfileStorageIsolationAndCopyOnWrite(t *testing.T) {
+	prod := t.TempDir()
+	ptr := t.TempDir()
+	fresh := t.TempDir()
+	path := filepath.Join(t.TempDir(), "ebonhold-launcher", "config.json")
+	store := &PreferencesStore{path: path}
+
+	prefs := Preferences{
+		ProductionRoot:   prod,
+		PTRRoot:          ptr,
+		GameSlug:         DefaultGameSlug,
+		ProductionLaunch: LaunchTarget{Manager: "steam", ID: "100"},
+		PTRLaunch:        LaunchTarget{Manager: "steam", ID: "200"},
+	}
+	if !prefs.SetDiscoveredGames([]Game{
+		{Slug: DefaultGameSlug, Realmlist: "prod.example"},
+		{Slug: PTRGameSlug, Realmlist: "ptr.example"},
+		{Slug: "roguelike-fresh", Name: "Fresh Realm", Realmlist: "fresh.example"},
+		{Slug: "roguelike-fresh", Name: "Duplicate"},
+		{Slug: "../bad", Name: "Invalid"},
+	}) {
+		t.Fatal("SetDiscoveredGames returned false for initial games")
+	}
+	if prefs.SetDiscoveredGames([]Game{
+		{Slug: DefaultGameSlug, Realmlist: "prod.example"},
+		{Slug: PTRGameSlug, Realmlist: "ptr.example"},
+		{Slug: "roguelike-fresh", Name: "Fresh Realm", Realmlist: "fresh.example"},
+	}) {
+		t.Fatal("SetDiscoveredGames reported change for identical games")
+	}
+	if got := strings.Join(prefs.ProfileSlugs(), ","); got != "roguelike-prod,roguelike,roguelike-fresh" {
+		t.Fatalf("ProfileSlugs() = %q", got)
+	}
+
+	// Copy-on-write check: validating a conflicting folder must not mutate prefs.
+	if err := prefs.ValidateRootForProfile("roguelike-fresh", prod); err == nil {
+		t.Fatal("extra profile accepted Production folder")
+	}
+	if got := prefs.RootForProfile("roguelike-fresh"); got != "" {
+		t.Fatalf("ValidateRootForProfile mutated extra profile root to %q", got)
+	}
+
+	prefs.SetRootForProfile("roguelike-fresh", fresh)
+	if err := prefs.ValidateLaunchTargetForProfile("roguelike-fresh", LaunchTarget{Manager: "steam", ID: "100"}); err == nil {
+		t.Fatal("extra profile accepted Production Steam shortcut")
+	}
+	prefs.SetLaunchTargetForProfile("roguelike-fresh", LaunchTarget{Manager: "steam", ID: "300"})
+	prefs.SetGameSettingsForProfile("roguelike-fresh", GameSettings{Language: "deDE", UpdateBeforePlay: true})
+	prefs.GameSlug = "roguelike-fresh"
+
+	if err := store.Save(prefs); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(loaded, prefs) {
+		t.Fatalf("loaded = %+v, want %+v", loaded, prefs)
+	}
+	if loaded.RootForProfile("roguelike-fresh") != fresh ||
+		loaded.LaunchTargetForProfile("roguelike-fresh") != (LaunchTarget{Manager: "steam", ID: "300"}) ||
+		!loaded.GameSettingsForProfile("roguelike-fresh").UpdateBeforePlay {
+		t.Fatalf("extra profile fields not preserved: %+v", loaded)
 	}
 }

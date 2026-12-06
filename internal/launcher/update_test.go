@@ -340,11 +340,14 @@ func TestUpdaterTraversesSearchOnlyAncestor(t *testing.T) {
 
 func TestUpdaterReportsDownloadCauses(t *testing.T) {
 	data := []byte("expected contents")
+	rateLimit := &HTTPError{
+		StatusCode: 429, Message: "https://cdn.example/file?signature=private-fixture",
+	}
 	api := &updaterAPI{
 		data: map[string][]byte{"2": []byte("wrong"), "3": data},
-		urlErrors: map[string][]error{"1": {&HTTPError{
-			StatusCode: 429, Message: "https://cdn.example/file?signature=private-fixture",
-		}}},
+		urlErrors: map[string][]error{"1": {
+			rateLimit, rateLimit, rateLimit, rateLimit,
+		}},
 	}
 	root, updater := setupUpdater(t, api)
 	staleCache := filepath.Join(root, "Cache/old.wdb")
@@ -657,6 +660,149 @@ func TestUpdaterRefreshesExpiredSignedLinkOn403(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(root, "patch.dat")); err != nil || string(got) != string(data) {
 		t.Fatalf("downloaded file = %q, %v", got, err)
+	}
+}
+
+func TestUpdaterRetriesTransient429And503OnLinkAndDownload(t *testing.T) {
+	data := []byte("stress test patch")
+	downloadAttempts := 0
+	api := &updaterAPI{
+		data: map[string][]byte{"1": data},
+		urlErrors: map[string][]error{
+			"1": {
+				&HTTPError{StatusCode: 429, Message: "rate limited", RetryAfter: 2 * time.Second},
+				&HTTPError{StatusCode: 503, Message: "overloaded"},
+			},
+		},
+		onDownload: func() error {
+			downloadAttempts++
+			if downloadAttempts == 1 {
+				return &HTTPError{StatusCode: 429, Message: "cdn busy", RetryAfter: time.Second}
+			}
+			return nil
+		},
+	}
+	root, u := setupUpdater(t, api)
+	res, err := u.Run(context.Background(), manifest(nil, game(file("1", "Data/patch-stress.MPQ", data, nil))), "token", UpdateOptions{GameSlug: "retail"}, nil)
+	if err != nil || res.Downloaded != 1 {
+		t.Fatalf("transient 429/503 did not recover: res=%+v err=%v", res, err)
+	}
+	if api.urlCalls["1"] != 3 || api.downloadCalls != 2 {
+		t.Fatalf("calls: url=%d download=%d, want 3/2", api.urlCalls["1"], api.downloadCalls)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "Data/patch-stress.MPQ")); err != nil || string(got) != string(data) {
+		t.Fatalf("file contents = %q, %v", got, err)
+	}
+}
+
+func TestFormatRealmlistNormalizesAndRejectsControlChars(t *testing.T) {
+	for input, want := range map[string]string{
+		"project-ebonhold.com":               "set realmlist project-ebonhold.com\n",
+		"  fresh.project-ebonhold.com:3724 ": "set realmlist fresh.project-ebonhold.com:3724\n",
+		"set realmlist fresh.example":        "set realmlist fresh.example\n",
+		"SET REALMLIST  fresh.example ":      "set realmlist fresh.example\n",
+	} {
+		got, err := formatRealmlist(input)
+		if err != nil || got != want {
+			t.Errorf("formatRealmlist(%q) = %q, %v; want %q", input, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "   ", "set realmlist ", "fresh.example\nset patchlist evil"} {
+		if got, err := formatRealmlist(bad); err == nil {
+			t.Errorf("formatRealmlist(%q) accepted invalid value: %q", bad, got)
+		}
+	}
+}
+
+func TestUpdaterResolvesFileSourceSlugAndSetsRealmName(t *testing.T) {
+	basePatch := []byte("base patch")
+	overridePatch := []byte("fresh override")
+	hdOpt := "hd-chars"
+	api := &updaterAPI{data: map[string][]byte{"1": basePatch, "2": overridePatch}}
+	root, u := setupUpdater(t, api)
+
+	m := manifest(nil,
+		Game{
+			Slug:      "roguelike-prod",
+			Realmlist: "prod.example",
+			Files: []ManifestFile{
+				file("1", "Data/patch-4.MPQ", basePatch, nil),
+				file("2", "Data/patch-5.MPQ", basePatch, nil),
+				file("3", "Data/patch-H.MPQ", basePatch, &hdOpt),
+			},
+		},
+		Game{
+			Slug:           "roguelike-fresh",
+			NameSideBar:    "Fresh Realm",
+			Realmlist:      "fresh.example",
+			RealmName:      "Ebonhold Fresh",
+			FileSourceSlug: "roguelike-prod",
+			Files: []ManifestFile{
+				file("2", "Data/patch-5.MPQ", overridePatch, nil),
+			},
+		},
+	)
+
+	opts := AvailableGameOptions(m, "roguelike-fresh")
+	if len(opts) != 1 || opts[0].Kind != "hd-characters" {
+		t.Fatalf("AvailableGameOptions did not inherit from file_source_slug: %+v", opts)
+	}
+
+	res, err := u.Run(context.Background(), m, "token", UpdateOptions{GameSlug: "roguelike-fresh"}, nil)
+	if err != nil || res.Downloaded != 2 || !res.RealmlistUpdated {
+		t.Fatalf("update failed: res=%+v err=%v", res, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "Data/patch-4.MPQ")); err != nil || string(got) != string(basePatch) {
+		t.Fatalf("inherited patch-4 = %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "Data/patch-5.MPQ")); err != nil || string(got) != string(overridePatch) {
+		t.Fatalf("overridden patch-5 = %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "Data/enUS/realmlist.wtf")); err != nil || string(got) != "set realmlist fresh.example\n" {
+		t.Fatalf("realmlist = %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "WTF/Config.wtf")); err != nil || !strings.Contains(string(got), `SET realmName "Ebonhold Fresh"`) {
+		t.Fatalf("Config.wtf missing realmName: %q, %v", got, err)
+	}
+
+	// Cycle detection must fail cleanly.
+	cyclic := manifest(nil,
+		Game{Slug: "a", FileSourceSlug: "b"},
+		Game{Slug: "b", FileSourceSlug: "a"},
+	)
+	if _, err := u.Run(context.Background(), cyclic, "token", UpdateOptions{GameSlug: "a"}, nil); err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("expected cycle error, got %v", err)
+	}
+}
+
+func TestUpdaterHonorsInstallOnlyIfMissingPolicy(t *testing.T) {
+	defaultCfg := []byte("default config")
+	userCfg := []byte("custom user config")
+	api := &updaterAPI{data: map[string][]byte{"1": defaultCfg}}
+	root, u := setupUpdater(t, api)
+
+	cfgFile := file("1", "WTF/default.wtf", defaultCfg, nil)
+	cfgFile.UpdatePolicy = "install_only_if_missing"
+	m := manifest(nil, game(cfgFile))
+
+	// First run installs the missing file.
+	res, err := u.Run(context.Background(), m, "token", UpdateOptions{GameSlug: "retail"}, nil)
+	if err != nil || res.Downloaded != 1 {
+		t.Fatalf("initial install failed: res=%+v err=%v", res, err)
+	}
+
+	// User modifies the file; subsequent update and verify must leave it untouched.
+	mustWrite(t, filepath.Join(root, "WTF/default.wtf"), userCfg)
+	res, err = u.Run(context.Background(), m, "token", UpdateOptions{GameSlug: "retail"}, nil)
+	if err != nil || res.Downloaded != 0 || res.Mismatched != 0 {
+		t.Fatalf("install_only_if_missing overwrote existing file: res=%+v err=%v", res, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "WTF/default.wtf")); err != nil || string(got) != string(userCfg) {
+		t.Fatalf("user file changed: %q, %v", got, err)
+	}
+	res, err = u.Run(context.Background(), m, "token", UpdateOptions{GameSlug: "retail", Verify: true}, nil)
+	if err != nil || res.Mismatched != 0 {
+		t.Fatalf("verify flagged install_only_if_missing file: res=%+v err=%v", res, err)
 	}
 }
 

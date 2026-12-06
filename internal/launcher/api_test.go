@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -246,5 +247,47 @@ func TestHTTPAPINewsUsesPublicFeedAndValidatesArticles(t *testing.T) {
 	articles, err = api.News(context.Background())
 	if err != nil || len(articles) != 0 {
 		t.Fatalf("News() empty feed = %v, %v", articles, err)
+	}
+}
+
+func TestHTTPAPIHeaderOverridesAndRetryAfterParsing(t *testing.T) {
+	t.Setenv("EBONHOLD_USER_AGENT", "EbonholdLauncher/2.5")
+	t.Setenv("EBONHOLD_CLIENT_ID", "EbonholdLauncherV2")
+
+	var gotUA, gotClientID string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+		gotClientID = r.Header.Get("X-Client-Id")
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"message":"slow down"}`)
+	}))
+	defer server.Close()
+
+	api, err := NewHTTPAPI(server.URL, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = api.DownloadURL(context.Background(), "token", "1")
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != 429 || httpErr.RetryAfter != 7*time.Second {
+		t.Fatalf("DownloadURL error = %#v, want 429 with RetryAfter=7s", err)
+	}
+	if gotUA != "EbonholdLauncher/2.5" || gotClientID != "EbonholdLauncherV2" {
+		t.Fatalf("headers = UA:%q ClientID:%q", gotUA, gotClientID)
+	}
+
+	// Control characters in env overrides must fall back to safe defaults.
+	t.Setenv("EBONHOLD_USER_AGENT", "bad\r\nheader")
+	if got := effectiveUserAgent(); got != userAgent {
+		t.Fatalf("unsafe UA override accepted: %q", got)
+	}
+
+	now := time.Date(2026, 12, 8, 17, 0, 0, 0, time.UTC)
+	if got := parseRetryAfter("120", now); got != maxRetryAfter {
+		t.Fatalf("parseRetryAfter(120) = %v, want clamped %v", got, maxRetryAfter)
+	}
+	if got := parseRetryAfter(now.Add(12*time.Second).Format(http.TimeFormat), now); got != 12*time.Second {
+		t.Fatalf("parseRetryAfter(HTTP-date) = %v, want 12s", got)
 	}
 }

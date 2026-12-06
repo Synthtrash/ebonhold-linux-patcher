@@ -76,6 +76,43 @@ func TestCopyClientCopiesIndependentGameFilesAndSkipsPrivateState(t *testing.T) 
 	}
 }
 
+func TestCopyClientForExtraProfileGatesUntilMatchingUpdate(t *testing.T) {
+	source := t.TempDir()
+	mustWrite(t, filepath.Join(source, "Wow.exe"), []byte("wow"))
+	mustWrite(t, filepath.Join(source, "Data", "base.MPQ"), []byte("data"))
+	destination := filepath.Join(t.TempDir(), "fresh")
+
+	if err := CopyClientForProfile(context.Background(), source, destination, "roguelike-fresh"); err != nil {
+		t.Fatal(err)
+	}
+	if got := PendingInstallSlug(destination); got != "roguelike-fresh" {
+		t.Fatalf("PendingInstallSlug = %q, want roguelike-fresh", got)
+	}
+	if PTRNeedsInstall(destination) || !ProfileNeedsInstall(destination, "roguelike-fresh") {
+		t.Fatal("extra profile copy reported wrong pending install state")
+	}
+
+	api := &updaterAPI{}
+	u := NewUpdater(api, &Authenticator{API: api}, destination)
+	games := manifest(nil,
+		Game{Slug: "roguelike-prod", Realmlist: "prod.example", Files: []ManifestFile{file("1", "Data/base.MPQ", []byte("data"), nil)}},
+		Game{Slug: "roguelike-fresh", Realmlist: "fresh.example", Files: []ManifestFile{file("1", "Data/base.MPQ", []byte("data"), nil)}},
+	)
+	if _, err := u.Run(context.Background(), games, "token", UpdateOptions{GameSlug: "roguelike-prod"}, nil); err == nil {
+		t.Fatal("allowed Production update on pending roguelike-fresh copy")
+	}
+	if _, err := u.Run(context.Background(), games, "token", UpdateOptions{GameSlug: "roguelike-fresh"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := PendingInstallSlug(destination); got != "" {
+		t.Fatalf("pending install marker remained after update: %q", got)
+	}
+	realm, err := os.ReadFile(filepath.Join(destination, "Data", "enUS", "realmlist.wtf"))
+	if err != nil || string(realm) != "set realmlist fresh.example\n" {
+		t.Fatalf("realmlist = %q, err=%v", realm, err)
+	}
+}
+
 func TestClientCopySpaceCountsCopiedFilesWithoutCreatingDestination(t *testing.T) {
 	source, parent := t.TempDir(), t.TempDir()
 	for path, contents := range map[string]string{

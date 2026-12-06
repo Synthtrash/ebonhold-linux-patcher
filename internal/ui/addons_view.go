@@ -304,17 +304,20 @@ func (u *launcherUI) loadAddons(interactive bool) {
 		return
 	}
 	manager := launcher.NewAddonManager(u.api, rootPath)
-	u.setAddonStatus(u.tr("Checking add-ons for %s…", profileLabel(profile)))
+	u.setAddonStatus(u.tr("Checking add-ons for %s…", u.profileShortName(profile)))
 	u.async(func(ctx context.Context) {
 		var token string
 		var authErr error
 		var auth *launcher.Authenticator
 		if interactive {
 			auth = u.newAuthenticator(rootPath, false)
-			token, _, authErr = auth.Authenticate(ctx, false)
+			var manifest launcher.Manifest
+			token, manifest, authErr = auth.Authenticate(ctx, false)
 			if authErr == nil {
 				u.showAuthWarning(auth)
+				games := manifest.Data.Games
 				u.post(func() {
+					u.applyDiscoveredGames(games)
 					if u.addonTargetMatches(profile, rootPath, target) {
 						u.refreshAfterSignIn()
 					}
@@ -356,7 +359,7 @@ func (u *launcherUI) loadAddons(interactive bool) {
 					u.setAddonStatus(u.tr("Add-on status unavailable") + ": " + localErr.Error())
 				} else if authErr != nil {
 					if len(rows) > 0 {
-						u.setAddonStatus(u.tr("%s · %d launcher-managed", profileLabel(profile), len(rows)))
+						u.setAddonStatus(u.tr("%s · %d launcher-managed", u.profileShortName(profile), len(rows)))
 					} else {
 						u.setAddonStatus(u.tr("Sign in to check the add-on catalog."))
 					}
@@ -397,7 +400,7 @@ func (u *launcherUI) loadAddons(interactive bool) {
 				return
 			}
 			u.setAddonRows(rows)
-			u.setAddonStatus(u.tr("%s · %d installed · %d updates or repairs", profileLabel(profile), installedCount, updates))
+			u.setAddonStatus(u.tr("%s · %d installed · %d updates or repairs", u.profileShortName(profile), installedCount, updates))
 		})
 	})
 }

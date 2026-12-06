@@ -306,3 +306,77 @@ func TestRunCLIRejectsMismatchedSavedRealm(t *testing.T) {
 		})
 	}
 }
+
+func TestRunCLIListGamesOutputsSlugsAndRealmlists(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	seedToken(t, root, "token")
+	api := &cliManifestAPI{
+		updaterAPI: &updaterAPI{},
+		manifest: manifest(nil,
+			Game{Slug: "roguelike-prod", Realmlist: "project-ebonhold.com", Files: []ManifestFile{file("1", "Data/a.MPQ", []byte("a"), nil)}},
+			Game{Slug: "roguelike-fresh", NameSideBar: "Fresh Realm", Realmlist: "fresh.project-ebonhold.com", RealmName: "Ebonhold Fresh", FileSourceSlug: "roguelike-prod"},
+		),
+	}
+
+	var stdout, stderr strings.Builder
+	console := NewConsole(strings.NewReader(""), &stdout, &stderr, false, false)
+	if err := RunCLI(t.Context(), api, root, []string{"--list-games"}, console); err != nil {
+		t.Fatal(err)
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"Available games:",
+		"roguelike-prod (realmlist: project-ebonhold.com, 1 files)",
+		"roguelike-fresh — Fresh Realm (realmlist: fresh.project-ebonhold.com, realm: Ebonhold Fresh, files from: roguelike-prod, 0 files)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("--list-games output missing %q:\n%s", want, out)
+		}
+	}
+
+	stdout.Reset()
+	if err := RunCLI(t.Context(), api, root, []string{"--list-games", "--quiet"}, console); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := stdout.String(), "roguelike-prod\nroguelike-fresh\n"; got != want {
+		t.Fatalf("--list-games --quiet = %q, want %q", got, want)
+	}
+
+	for _, bad := range [][]string{
+		{"--list-games", "--game=roguelike"},
+		{"--list-games", "--verify"},
+		{"--list-games", "--status"},
+		{"--list-games", "--", "Wow.exe"},
+	} {
+		if _, err := ParseArgs(bad); err == nil {
+			t.Errorf("ParseArgs(%q) accepted invalid combination", bad)
+		}
+	}
+}
+
+func TestRunCLIRejectsConflictWithSavedExtraProfile(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	fresh := t.TempDir()
+	seedToken(t, fresh, "token")
+	store, err := NewPreferencesStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prefs Preferences
+	prefs.SetRootForProfile("roguelike-fresh", fresh)
+	if err := store.Save(prefs); err != nil {
+		t.Fatal(err)
+	}
+	api := &cliManifestAPI{
+		updaterAPI: &updaterAPI{},
+		manifest:   manifest(nil, Game{Slug: "roguelike-prod"}),
+	}
+	console := NewConsole(strings.NewReader(""), &strings.Builder{}, &strings.Builder{}, false, false)
+	err = RunCLI(t.Context(), api, fresh, []string{"--client-dir=" + fresh, "--game=roguelike-prod"}, console)
+	if err == nil || !strings.Contains(err.Error(), "--game=roguelike-fresh") || api.manifestCalls != 0 {
+		t.Fatalf("expected conflict with saved extra profile before API call; err=%v calls=%d", err, api.manifestCalls)
+	}
+}

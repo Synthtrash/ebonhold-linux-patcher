@@ -4,7 +4,29 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
+	"unicode"
 )
+
+const (
+	DefaultGameSlug = "roguelike-prod"
+	PTRGameSlug     = "roguelike"
+)
+
+func ValidGameSlug(slug string) bool {
+	if slug == "" || len(slug) > 128 || strings.TrimSpace(slug) != slug {
+		return false
+	}
+	if slug == "." || slug == ".." || strings.Contains(slug, "..") {
+		return false
+	}
+	for _, r := range slug {
+		if r == '/' || r == '\\' || unicode.IsControl(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
 
 type API interface {
 	Login(context.Context, string, string) (string, error)
@@ -29,16 +51,33 @@ type ManifestData struct {
 }
 
 type Game struct {
-	Slug      string         `json:"slug"`
-	Realmlist string         `json:"realmlist"`
-	Files     []ManifestFile `json:"files"`
+	Slug           string         `json:"slug"`
+	Name           string         `json:"name,omitempty"`
+	NameSideBar    string         `json:"name_side_bar,omitempty"`
+	NameFull       string         `json:"name_full,omitempty"`
+	Realmlist      string         `json:"realmlist"`
+	RealmName      string         `json:"realm_name,omitempty"`
+	RealmCategory  string         `json:"realm_category,omitempty"`
+	OpensAt        string         `json:"opens_at,omitempty"`
+	FileSourceSlug string         `json:"file_source_slug,omitempty"`
+	Files          []ManifestFile `json:"files"`
+}
+
+func (g Game) DisplayName() string {
+	for _, candidate := range [...]string{g.NameSideBar, g.NameFull, g.Name} {
+		if clean := sanitizeGameLabel(candidate); clean != "" {
+			return clean
+		}
+	}
+	return ""
 }
 
 type ManifestFile struct {
-	ID         string  `json:"id"`
-	Path       string  `json:"file_path_from_game_root"`
-	Hash       string  `json:"file_hash"`
-	OptionSlug *string `json:"option_slug"`
+	ID           string  `json:"id"`
+	Path         string  `json:"file_path_from_game_root"`
+	Hash         string  `json:"file_hash"`
+	OptionSlug   *string `json:"option_slug"`
+	UpdatePolicy string  `json:"update_policy,omitempty"`
 }
 
 func (f *ManifestFile) UnmarshalJSON(data []byte) error {

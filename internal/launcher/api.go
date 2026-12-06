@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -24,6 +25,7 @@ const (
 	origin              = "https://project-ebonhold.com"
 	referer             = "https://project-ebonhold.com/download"
 	maxAPIResponseBytes = 8 << 20
+	maxRetryAfter       = 30 * time.Second
 )
 
 type HTTPAPI struct {
@@ -34,6 +36,7 @@ type HTTPAPI struct {
 type HTTPError struct {
 	StatusCode int
 	Message    string
+	RetryAfter time.Duration
 }
 
 func (e *HTTPError) Error() string {
@@ -205,7 +208,7 @@ func (a *HTTPAPI) Download(ctx context.Context, downloadURL string, dst io.Write
 	if err != nil {
 		return errors.New("invalid download request")
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent())
 	resp, err := a.client.Do(req)
 	if err != nil {
 		if err := requestCtx.Err(); err != nil {
@@ -223,7 +226,11 @@ func (a *HTTPAPI) Download(ctx context.Context, downloadURL string, dst io.Write
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &HTTPError{StatusCode: resp.StatusCode, Message: fmt.Sprintf("download returned HTTP %d", resp.StatusCode)}
+		return &HTTPError{
+			StatusCode: resp.StatusCode,
+			Message:    fmt.Sprintf("download returned HTTP %d", resp.StatusCode),
+			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+		}
 	}
 	if sized, ok := dst.(interface{ SetContentLength(int64) }); ok && resp.ContentLength > 0 {
 		sized.SetContentLength(resp.ContentLength)
@@ -251,9 +258,9 @@ func (a *HTTPAPI) jsonRequest(ctx context.Context, method, path, token string, b
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", effectiveUserAgent())
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-Client-Id", clientID)
+	req.Header.Set("X-Client-Id", effectiveClientID())
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -283,7 +290,11 @@ func (a *HTTPAPI) jsonRequest(ctx context.Context, method, path, token string, b
 		return errors.New("API response exceeded the size limit")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &HTTPError{StatusCode: resp.StatusCode, Message: responseError(data, resp.StatusCode, token)}
+		return &HTTPError{
+			StatusCode: resp.StatusCode,
+			Message:    responseError(data, resp.StatusCode, token),
+			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+		}
 	}
 	if err := json.Unmarshal(data, dst); err != nil {
 		return fmt.Errorf("API returned invalid JSON (HTTP %d, Content-Type %q): %w", resp.StatusCode, resp.Header.Get("Content-Type"), err)
@@ -319,4 +330,41 @@ func requireHTTPS(raw string) error {
 		return errors.New("URL must be absolute HTTPS without userinfo")
 	}
 	return nil
+}
+
+func effectiveUserAgent() string {
+	return headerOverride("EBONHOLD_USER_AGENT", userAgent)
+}
+
+func effectiveClientID() string {
+	return headerOverride("EBONHOLD_CLIENT_ID", clientID)
+}
+
+func headerOverride(envName, fallback string) string {
+	value := strings.TrimSpace(os.Getenv(envName))
+	if value == "" || len(value) > 128 || strings.ContainsFunc(value, unicode.IsControl) {
+		return fallback
+	}
+	return value
+}
+
+func parseRetryAfter(raw string, now time.Time) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(raw); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return min(time.Duration(secs)*time.Second, maxRetryAfter)
+	}
+	if when, err := http.ParseTime(raw); err == nil {
+		delta := when.Sub(now)
+		if delta <= 0 {
+			return 0
+		}
+		return min(delta, maxRetryAfter)
+	}
+	return 0
 }

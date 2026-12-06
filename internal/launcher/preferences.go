@@ -4,23 +4,44 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
+type ProfileConfig struct {
+	Root     string       `json:"root,omitempty"`
+	Launch   LaunchTarget `json:"launch,omitzero"`
+	Settings GameSettings `json:"settings,omitzero"`
+}
+
+type DiscoveredGame struct {
+	Slug           string `json:"slug"`
+	Name           string `json:"name,omitempty"`
+	Realmlist      string `json:"realmlist,omitempty"`
+	RealmName      string `json:"realm_name,omitempty"`
+	FileSourceSlug string `json:"file_source_slug,omitempty"`
+	OpensAt        string `json:"opens_at,omitempty"`
+}
+
 type Preferences struct {
-	ProductionRoot     string       `json:"production_root,omitempty"`
-	PTRRoot            string       `json:"ptr_root,omitempty"`
-	GameSlug           string       `json:"game_slug"`
-	ProductionLaunch   LaunchTarget `json:"production_launch,omitzero"`
-	PTRLaunch          LaunchTarget `json:"ptr_launch,omitzero"`
-	ProductionSettings GameSettings `json:"production_settings,omitzero"`
-	PTRSettings        GameSettings `json:"ptr_settings,omitzero"`
-	LauncherLanguage   string       `json:"launcher_language,omitempty"`
+	ProductionRoot     string                   `json:"production_root,omitempty"`
+	PTRRoot            string                   `json:"ptr_root,omitempty"`
+	GameSlug           string                   `json:"game_slug"`
+	ProductionLaunch   LaunchTarget             `json:"production_launch,omitzero"`
+	PTRLaunch          LaunchTarget             `json:"ptr_launch,omitzero"`
+	ProductionSettings GameSettings             `json:"production_settings,omitzero"`
+	PTRSettings        GameSettings             `json:"ptr_settings,omitzero"`
+	ExtraProfiles      map[string]ProfileConfig `json:"extra_profiles,omitempty"`
+	DiscoveredGames    []DiscoveredGame         `json:"discovered_games,omitempty"`
+	LauncherLanguage   string                   `json:"launcher_language,omitempty"`
 }
 
 type GameSettings struct {
@@ -61,14 +82,181 @@ func (p *Preferences) UnmarshalJSON(data []byte) error {
 		// The legacy folder's profile is unknowable; keep it out of PTR to avoid updating a shared Production install.
 		p.ProductionRoot = stored.ClientRoot
 	}
+	if len(p.ExtraProfiles) > 0 {
+		cleaned := make(map[string]ProfileConfig, len(p.ExtraProfiles))
+		for slug, cfg := range p.ExtraProfiles {
+			if !isExtraProfileSlug(slug) || cfg == (ProfileConfig{}) {
+				continue
+			}
+			cleaned[slug] = cfg
+		}
+		if len(cleaned) == 0 {
+			p.ExtraProfiles = nil
+		} else {
+			p.ExtraProfiles = cleaned
+		}
+	}
+	if len(p.DiscoveredGames) > 0 {
+		p.DiscoveredGames = sanitizeDiscoveredGames(p.DiscoveredGames)
+	}
 	return nil
 }
 
-func (p Preferences) RootForProfile(gameSlug string) string {
-	if gameSlug == "roguelike" {
-		return p.PTRRoot
+func normalizeGameSlug(gameSlug string) string {
+	if gameSlug == "" {
+		return DefaultGameSlug
 	}
-	return p.ProductionRoot
+	return gameSlug
+}
+
+func isExtraProfileSlug(gameSlug string) bool {
+	return gameSlug != "" && gameSlug != DefaultGameSlug && gameSlug != PTRGameSlug && ValidGameSlug(gameSlug)
+}
+
+func sanitizeGameLabel(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" || len(text) > 128 {
+		return ""
+	}
+	if strings.ContainsFunc(text, unicode.IsControl) {
+		return ""
+	}
+	return text
+}
+
+func sanitizeDiscoveredGames(games []DiscoveredGame) []DiscoveredGame {
+	seen := make(map[string]bool, len(games))
+	out := make([]DiscoveredGame, 0, len(games))
+	for _, g := range games {
+		if !ValidGameSlug(g.Slug) || seen[g.Slug] {
+			continue
+		}
+		seen[g.Slug] = true
+		source := g.FileSourceSlug
+		if !ValidGameSlug(source) {
+			source = ""
+		}
+		out = append(out, DiscoveredGame{
+			Slug:           g.Slug,
+			Name:           sanitizeGameLabel(g.Name),
+			Realmlist:      sanitizeGameLabel(g.Realmlist),
+			RealmName:      sanitizeGameLabel(g.RealmName),
+			FileSourceSlug: source,
+			OpensAt:        sanitizeGameLabel(g.OpensAt),
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (p *Preferences) SetDiscoveredGames(games []Game) bool {
+	raw := make([]DiscoveredGame, 0, len(games))
+	for _, g := range games {
+		raw = append(raw, DiscoveredGame{
+			Slug:           g.Slug,
+			Name:           g.DisplayName(),
+			Realmlist:      g.Realmlist,
+			RealmName:      g.RealmName,
+			FileSourceSlug: g.FileSourceSlug,
+			OpensAt:        g.OpensAt,
+		})
+	}
+	next := sanitizeDiscoveredGames(raw)
+	if slices.Equal(p.DiscoveredGames, next) {
+		return false
+	}
+	p.DiscoveredGames = next
+	return true
+}
+
+func (p Preferences) DiscoveredGameInfo(slug string) (DiscoveredGame, bool) {
+	for _, g := range p.DiscoveredGames {
+		if g.Slug == slug {
+			return g, true
+		}
+	}
+	return DiscoveredGame{}, false
+}
+
+// ProfileSlugs returns all known game slugs in display order:
+// Production and PTR first, followed by newly discovered server slugs,
+// followed by any other configured or selected extra slugs.
+func (p Preferences) ProfileSlugs() []string {
+	slugs := []string{DefaultGameSlug, PTRGameSlug}
+	seen := map[string]bool{
+		DefaultGameSlug: true,
+		PTRGameSlug:     true,
+	}
+	for _, g := range p.DiscoveredGames {
+		if ValidGameSlug(g.Slug) && !seen[g.Slug] {
+			seen[g.Slug] = true
+			slugs = append(slugs, g.Slug)
+		}
+	}
+	var extras []string
+	for slug := range p.ExtraProfiles {
+		if isExtraProfileSlug(slug) && !seen[slug] {
+			seen[slug] = true
+			extras = append(extras, slug)
+		}
+	}
+	if isExtraProfileSlug(p.GameSlug) && !seen[p.GameSlug] {
+		seen[p.GameSlug] = true
+		extras = append(extras, p.GameSlug)
+	}
+	slices.Sort(extras)
+	return append(slugs, extras...)
+}
+
+func (p Preferences) AllProfileRoots() map[string]string {
+	roots := make(map[string]string)
+	if strings.TrimSpace(p.ProductionRoot) != "" {
+		roots[DefaultGameSlug] = p.ProductionRoot
+	}
+	if strings.TrimSpace(p.PTRRoot) != "" {
+		roots[PTRGameSlug] = p.PTRRoot
+	}
+	for slug, cfg := range p.ExtraProfiles {
+		if isExtraProfileSlug(slug) && strings.TrimSpace(cfg.Root) != "" {
+			roots[slug] = cfg.Root
+		}
+	}
+	return roots
+}
+
+func (p *Preferences) updateExtraProfile(gameSlug string, edit func(*ProfileConfig)) {
+	if !isExtraProfileSlug(gameSlug) {
+		return
+	}
+	cloned := maps.Clone(p.ExtraProfiles)
+	if cloned == nil {
+		cloned = make(map[string]ProfileConfig)
+	}
+	cfg := cloned[gameSlug]
+	edit(&cfg)
+	if cfg == (ProfileConfig{}) {
+		delete(cloned, gameSlug)
+	} else {
+		cloned[gameSlug] = cfg
+	}
+	if len(cloned) == 0 {
+		p.ExtraProfiles = nil
+	} else {
+		p.ExtraProfiles = cloned
+	}
+}
+
+func (p Preferences) RootForProfile(gameSlug string) string {
+	switch normalizeGameSlug(gameSlug) {
+	case PTRGameSlug:
+		return p.PTRRoot
+	case DefaultGameSlug:
+		return p.ProductionRoot
+	default:
+		return p.ExtraProfiles[gameSlug].Root
+	}
 }
 
 func (p *Preferences) SetRootForProfile(gameSlug, root string) {
@@ -77,25 +265,35 @@ func (p *Preferences) SetRootForProfile(gameSlug, root string) {
 		target.ID = ""
 		p.SetLaunchTargetForProfile(gameSlug, target)
 	}
-	if gameSlug == "roguelike" {
+	switch normalizeGameSlug(gameSlug) {
+	case PTRGameSlug:
 		p.PTRRoot = root
-	} else {
+	case DefaultGameSlug:
 		p.ProductionRoot = root
+	default:
+		p.updateExtraProfile(gameSlug, func(cfg *ProfileConfig) { cfg.Root = root })
 	}
 }
 
 func (p Preferences) LaunchTargetForProfile(gameSlug string) LaunchTarget {
-	if gameSlug == "roguelike" {
+	switch normalizeGameSlug(gameSlug) {
+	case PTRGameSlug:
 		return p.PTRLaunch
+	case DefaultGameSlug:
+		return p.ProductionLaunch
+	default:
+		return p.ExtraProfiles[gameSlug].Launch
 	}
-	return p.ProductionLaunch
 }
 
 func (p *Preferences) SetLaunchTargetForProfile(gameSlug string, target LaunchTarget) {
-	if gameSlug == "roguelike" {
+	switch normalizeGameSlug(gameSlug) {
+	case PTRGameSlug:
 		p.PTRLaunch = target
-	} else {
+	case DefaultGameSlug:
 		p.ProductionLaunch = target
+	default:
+		p.updateExtraProfile(gameSlug, func(cfg *ProfileConfig) { cfg.Launch = target })
 	}
 }
 
@@ -104,34 +302,41 @@ func (p Preferences) ValidateLaunchTargetForProfile(gameSlug string, target Laun
 		return err
 	}
 	if target.Manager == "steam" || target.Manager == "lutris" {
-		other := p.PTRLaunch
-		if gameSlug == "roguelike" {
-			other = p.ProductionLaunch
-		}
-		if target == other {
-			return errors.New("Production and PTR need different shortcuts in this manager")
+		slug := normalizeGameSlug(gameSlug)
+		for _, otherSlug := range p.ProfileSlugs() {
+			if otherSlug == slug {
+				continue
+			}
+			if target == p.LaunchTargetForProfile(otherSlug) {
+				if (slug == DefaultGameSlug || slug == PTRGameSlug) && (otherSlug == DefaultGameSlug || otherSlug == PTRGameSlug) {
+					return errors.New("Production and PTR need different shortcuts in this manager")
+				}
+				return errors.New("Each game profile needs a different shortcut in this manager")
+			}
 		}
 	}
 	return nil
 }
 
 func (p Preferences) GameSettingsForProfile(gameSlug string) GameSettings {
-	switch gameSlug {
-	case "roguelike":
+	switch normalizeGameSlug(gameSlug) {
+	case PTRGameSlug:
 		return p.PTRSettings
-	case "roguelike-prod":
+	case DefaultGameSlug:
 		return p.ProductionSettings
 	default:
-		return GameSettings{}
+		return p.ExtraProfiles[gameSlug].Settings
 	}
 }
 
 func (p *Preferences) SetGameSettingsForProfile(gameSlug string, settings GameSettings) {
-	switch gameSlug {
-	case "roguelike":
+	switch normalizeGameSlug(gameSlug) {
+	case PTRGameSlug:
 		p.PTRSettings = settings
-	case "roguelike-prod":
+	case DefaultGameSlug:
 		p.ProductionSettings = settings
+	default:
+		p.updateExtraProfile(gameSlug, func(cfg *ProfileConfig) { cfg.Settings = settings })
 	}
 }
 
@@ -141,21 +346,53 @@ func (p Preferences) ValidateRootForProfile(gameSlug, root string) error {
 }
 
 func (p Preferences) ValidateRoots() error {
-	if strings.TrimSpace(p.ProductionRoot) == "" || strings.TrimSpace(p.PTRRoot) == "" {
-		return nil
+	type configuredRoot struct {
+		slug     string
+		resolved string
+		info     os.FileInfo
+		infoErr  error
 	}
-	production, err := resolvedRoot(p.ProductionRoot)
-	if err != nil {
-		return errors.New("could not resolve the Production folder")
+	slugs := []string{DefaultGameSlug, PTRGameSlug}
+	var extras []string
+	for slug := range p.ExtraProfiles {
+		if isExtraProfileSlug(slug) {
+			extras = append(extras, slug)
+		}
 	}
-	ptr, err := resolvedRoot(p.PTRRoot)
-	if err != nil {
-		return errors.New("could not resolve the PTR folder")
+	slices.Sort(extras)
+	slugs = append(slugs, extras...)
+
+	var roots []configuredRoot
+	for _, slug := range slugs {
+		raw := p.RootForProfile(slug)
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		resolved, err := resolvedRoot(raw)
+		if err != nil {
+			switch slug {
+			case DefaultGameSlug:
+				return errors.New("could not resolve the Production folder")
+			case PTRGameSlug:
+				return errors.New("could not resolve the PTR folder")
+			default:
+				return fmt.Errorf("could not resolve the %s folder", slug)
+			}
+		}
+		info, infoErr := os.Stat(resolved)
+		roots = append(roots, configuredRoot{slug: slug, resolved: resolved, info: info, infoErr: infoErr})
 	}
-	prodInfo, prodErr := os.Stat(production)
-	ptrInfo, ptrErr := os.Stat(ptr)
-	if inside(production, ptr) || inside(ptr, production) || (prodErr == nil && ptrErr == nil && os.SameFile(prodInfo, ptrInfo)) {
-		return errors.New("Production and PTR must use separate client folders")
+	for i := 0; i < len(roots); i++ {
+		for j := i + 1; j < len(roots); j++ {
+			a, b := roots[i], roots[j]
+			same := a.infoErr == nil && b.infoErr == nil && os.SameFile(a.info, b.info)
+			if inside(a.resolved, b.resolved) || inside(b.resolved, a.resolved) || same {
+				if (a.slug == DefaultGameSlug || a.slug == PTRGameSlug) && (b.slug == DefaultGameSlug || b.slug == PTRGameSlug) {
+					return errors.New("Production and PTR must use separate client folders")
+				}
+				return errors.New("Each game profile must use a separate client folder")
+			}
+		}
 	}
 	return nil
 }

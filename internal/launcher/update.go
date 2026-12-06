@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"golang.org/x/sys/unix"
 )
@@ -103,7 +105,11 @@ func (u *Updater) Run(ctx context.Context, manifest Manifest, token string, opts
 			return result, fmt.Errorf("game option %q not found in manifest", slug)
 		}
 	}
-	files := make([]ManifestFile, 0, len(manifest.Data.Common.Files)+len(game.Files))
+	gameFiles, err := resolveGameFiles(manifest, game)
+	if err != nil {
+		return result, err
+	}
+	files := make([]ManifestFile, 0, len(manifest.Data.Common.Files)+len(gameFiles))
 	appendSet := func(entries []ManifestFile, common bool) {
 		for _, f := range entries {
 			if strings.EqualFold(f.Path, "Data/enUS/realmlist.wtf") || localeRealmlist != "" && strings.EqualFold(f.Path, localeRealmlist) {
@@ -115,7 +121,7 @@ func (u *Updater) Run(ctx context.Context, manifest Manifest, token string, opts
 		}
 	}
 	appendSet(manifest.Data.Common.Files, true)
-	appendSet(game.Files, false)
+	appendSet(gameFiles, false)
 	if len(files) == 0 {
 		return result, errors.New("no files found in manifest for game")
 	}
@@ -138,10 +144,15 @@ func (u *Updater) Run(ctx context.Context, manifest Manifest, token string, opts
 			return result, err
 		}
 		defer installation.Close()
-		if game.Slug != "roguelike" {
-			if _, err := installation.Lstat(ptrInstallMarker); !errors.Is(err, os.ErrNotExist) {
+		pendingInstall, err := pendingInstallSlugIn(installation)
+		if err != nil {
+			return result, errors.New("unsafe pending install marker")
+		}
+		if pendingInstall != "" && game.Slug != pendingInstall {
+			if pendingInstall == PTRGameSlug {
 				return result, errors.New("this folder needs its first PTR install; select the PTR profile before updating")
 			}
+			return result, fmt.Errorf("this folder needs its first %s install; select the %s profile before updating", pendingInstall, pendingInstall)
 		}
 		info, err := installation.Lstat(cachePendingName)
 		if err == nil && !info.Mode().IsRegular() {
@@ -181,9 +192,13 @@ func (u *Updater) Run(ctx context.Context, manifest Manifest, token string, opts
 					runErr = errors.New("game folder changed during the update")
 				}
 			}
-			if runErr == nil && game.Slug == "roguelike" && !opts.Quick {
+			if runErr == nil && pendingInstall != "" && game.Slug == pendingInstall && !opts.Quick {
 				if err := installation.Remove(ptrInstallMarker); err != nil && !errors.Is(err, os.ErrNotExist) {
-					runErr = fmt.Errorf("could not mark PTR installed: %w", err)
+					if pendingInstall == PTRGameSlug {
+						runErr = fmt.Errorf("could not mark PTR installed: %w", err)
+					} else {
+						runErr = fmt.Errorf("could not mark %s installed: %w", pendingInstall, err)
+					}
 				}
 			}
 		}()
@@ -229,7 +244,7 @@ func (u *Updater) Run(ctx context.Context, manifest Manifest, token string, opts
 					outcomes[idx].err = fmt.Errorf("unsafe destination: %s", f.Path)
 					cancelCheck()
 					return
-				} else {
+				} else if !installOnlyIfMissing(f) {
 					actual, err := fileMD5(checkCtx, path)
 					if err != nil {
 						outcomes[idx].err = err
@@ -315,9 +330,13 @@ func (u *Updater) Run(ctx context.Context, manifest Manifest, token string, opts
 			return result, err
 		}
 	}
-	if game.Realmlist != "" {
+	if strings.TrimSpace(game.Realmlist) != "" {
+		formatted, err := formatRealmlist(game.Realmlist)
+		if err != nil {
+			return result, err
+		}
 		realmPaths := [2]string{"Data/enUS/realmlist.wtf", localeRealmlist}
-		contents := []byte("set realmlist " + game.Realmlist + "\n")
+		contents := []byte(formatted)
 		for _, rel := range realmPaths {
 			if rel == "" {
 				continue
@@ -334,8 +353,15 @@ func (u *Updater) Run(ctx context.Context, manifest Manifest, token string, opts
 			}
 		}
 	}
+	var configCVars []gameCVar
 	if locale != "" {
-		updated, err := writeGameCVars(installation, []gameCVar{{"locale", locale}}, false, markCachePending)
+		configCVars = append(configCVars, gameCVar{"locale", locale})
+	}
+	if realmName := sanitizeRealmNameCVar(game.RealmName); realmName != "" {
+		configCVars = append(configCVars, gameCVar{"realmName", realmName})
+	}
+	if len(configCVars) > 0 {
+		updated, err := writeGameCVars(installation, configCVars, false, markCachePending)
 		if err != nil {
 			return result, err
 		}
@@ -504,7 +530,7 @@ func (u *Updater) verify(ctx context.Context, files []ManifestFile, result Updat
 					issue, detail = "missing", "file is missing"
 				case err != nil:
 					issue, detail = "unreadable", err.Error()
-				case got != want:
+				case !installOnlyIfMissing(f) && got != want:
 					issue, detail = "mismatch", "checksum mismatch"
 				}
 				outcomes[idx] = verifyOutcome{issue: issue, detail: detail}
@@ -600,12 +626,83 @@ type downloadResult struct {
 	err error
 }
 
-func (u *Updater) downloadLink(ctx context.Context, token string, f ManifestFile) (downloadJob, error) {
-	raw, err := u.api.DownloadURL(ctx, token, f.ID)
-	if err == nil {
-		err = validHTTPS(raw)
+func formatRealmlist(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if strings.EqualFold(trimmed, "set realmlist") {
+		return "", errors.New("manifest realmlist is invalid")
 	}
-	return downloadJob{file: f, url: raw}, err
+	if len(trimmed) >= len("set realmlist ") && strings.EqualFold(trimmed[:len("set realmlist ")], "set realmlist ") {
+		trimmed = strings.TrimSpace(trimmed[len("set realmlist "):])
+	}
+	if trimmed == "" || strings.ContainsFunc(trimmed, unicode.IsControl) {
+		return "", errors.New("manifest realmlist is invalid")
+	}
+	return "set realmlist " + trimmed + "\n", nil
+}
+
+func (u *Updater) downloadLink(ctx context.Context, token string, f ManifestFile) (downloadJob, error) {
+	const maxLinkAttempts = 4
+	var lastErr error
+	for attempt := 0; attempt < maxLinkAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return downloadJob{file: f}, err
+		}
+		raw, err := u.api.DownloadURL(ctx, token, f.ID)
+		if err == nil {
+			err = validHTTPS(raw)
+		}
+		if err == nil {
+			return downloadJob{file: f, url: raw}, nil
+		}
+		lastErr = err
+		if !retryableLinkError(ctx, err) || attempt == maxLinkAttempts-1 {
+			break
+		}
+		if err := u.waitRetry(ctx, attempt, err); err != nil {
+			return downloadJob{file: f}, err
+		}
+	}
+	return downloadJob{file: f}, lastErr
+}
+
+func retryableLinkError(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil || unauthorized(err) {
+		return false
+	}
+	var status *HTTPError
+	if errors.As(err, &status) {
+		return status.StatusCode == http.StatusRequestTimeout ||
+			status.StatusCode == http.StatusTooManyRequests ||
+			(status.StatusCode >= 500 && status.StatusCode < 600)
+	}
+	var netErr net.Error
+	var urlErr *url.Error
+	if errors.As(err, &netErr) || errors.As(err, &urlErr) {
+		return true
+	}
+	msg := err.Error()
+	return msg == "API request timed out" || msg == "API request failed"
+}
+
+func (u *Updater) waitRetry(ctx context.Context, attempt int, err error) error {
+	delay := min(250*time.Millisecond*time.Duration(1<<attempt), 5*time.Second)
+	var status *HTTPError
+	if u.retryDelay != nil {
+		delay = u.retryDelay(attempt)
+	} else if errors.As(err, &status) && status.RetryAfter > delay {
+		delay = min(status.RetryAfter, maxRetryAfter)
+	}
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (u *Updater) downloadFiles(ctx context.Context, installation *os.Root, files []ManifestFile, token string, beforeWrite func() error, progress ProgressFunc) ([]FileFailure, string) {
@@ -736,7 +833,8 @@ func (u *Updater) transfer(ctx context.Context, installation *os.Root, jobs []do
 			if err == nil {
 				defer dir.Close()
 				refreshedLink := false
-				for attempt := 0; attempt < 3; attempt++ {
+				const maxTransferAttempts = 4
+				for attempt := 0; attempt < maxTransferAttempts; attempt++ {
 					if ctx.Err() != nil {
 						err = ctx.Err()
 						break
@@ -773,7 +871,7 @@ func (u *Updater) transfer(ctx context.Context, installation *os.Root, jobs []do
 						err = checkUpdateDirectory(installation, parent, dir)
 						break
 					}
-					if !retryableDownloadError(ctx, err) || attempt == 2 {
+					if !retryableDownloadError(ctx, err) || attempt == maxTransferAttempts-1 {
 						break
 					}
 					if unauthorized(err) && !refreshedLink {
@@ -782,21 +880,9 @@ func (u *Updater) transfer(ctx context.Context, installation *os.Root, jobs []do
 							job.url = fresh.url
 						}
 					}
-					delay := 250 * time.Millisecond * time.Duration(1<<attempt)
-					if u.retryDelay != nil {
-						delay = u.retryDelay(attempt)
-					}
-					if delay > 0 {
-						timer := time.NewTimer(delay)
-						select {
-						case <-ctx.Done():
-							timer.Stop()
-							err = ctx.Err()
-						case <-timer.C:
-						}
-						if ctx.Err() != nil {
-							break
-						}
+					if waitErr := u.waitRetry(ctx, attempt, err); waitErr != nil {
+						err = waitErr
+						break
 					}
 				}
 			}
@@ -1009,10 +1095,13 @@ func AvailableGameOptions(manifest Manifest, gameSlug string) []GameOption {
 	for _, file := range manifest.Data.Common.Files {
 		add(file)
 	}
-	for _, game := range manifest.Data.Games {
-		if game.Slug == gameSlug {
-			for _, file := range game.Files {
-				add(file)
+	for i := range manifest.Data.Games {
+		if manifest.Data.Games[i].Slug == gameSlug {
+			gameFiles, err := resolveGameFiles(manifest, &manifest.Data.Games[i])
+			if err == nil {
+				for _, file := range gameFiles {
+					add(file)
+				}
 			}
 		}
 	}
@@ -1022,6 +1111,71 @@ func AvailableGameOptions(manifest Manifest, gameSlug string) []GameOption {
 	}
 	sort.Slice(options, func(i, j int) bool { return options[i].Slug < options[j].Slug })
 	return options
+}
+
+func installOnlyIfMissing(f ManifestFile) bool {
+	return strings.EqualFold(strings.TrimSpace(f.UpdatePolicy), "install_only_if_missing")
+}
+
+func sanitizeRealmNameCVar(raw string) string {
+	name := strings.TrimSpace(raw)
+	if name == "" || len(name) > 128 || strings.ContainsAny(name, `"\`) || strings.ContainsFunc(name, unicode.IsControl) {
+		return ""
+	}
+	return name
+}
+
+func resolveGameFiles(manifest Manifest, game *Game) ([]ManifestFile, error) {
+	if game == nil {
+		return nil, nil
+	}
+	sourceSlug := strings.TrimSpace(game.FileSourceSlug)
+	if sourceSlug == "" || sourceSlug == game.Slug {
+		return game.Files, nil
+	}
+	bySlug := make(map[string]*Game, len(manifest.Data.Games))
+	for i := range manifest.Data.Games {
+		bySlug[manifest.Data.Games[i].Slug] = &manifest.Data.Games[i]
+	}
+	visited := map[string]bool{game.Slug: true}
+	var chain []*Game
+	cur := game
+	for {
+		nextSlug := strings.TrimSpace(cur.FileSourceSlug)
+		if nextSlug == "" || nextSlug == cur.Slug {
+			break
+		}
+		if visited[nextSlug] {
+			return nil, fmt.Errorf("file_source_slug cycle involving %q", nextSlug)
+		}
+		visited[nextSlug] = true
+		source := bySlug[nextSlug]
+		if source == nil {
+			return nil, fmt.Errorf("file source game %q not found in manifest", nextSlug)
+		}
+		chain = append(chain, source)
+		cur = source
+	}
+	// Apply base files first (deepest source -> immediate source -> game), letting child override matching paths.
+	layers := make([][]ManifestFile, 0, len(chain)+1)
+	for i := len(chain) - 1; i >= 0; i-- {
+		layers = append(layers, chain[i].Files)
+	}
+	layers = append(layers, game.Files)
+	var merged []ManifestFile
+	indexByPath := make(map[string]int)
+	for _, layer := range layers {
+		for _, f := range layer {
+			key := strings.ToLower(filepath.ToSlash(f.Path))
+			if idx, exists := indexByPath[key]; exists {
+				merged[idx] = f
+			} else {
+				indexByPath[key] = len(merged)
+				merged = append(merged, f)
+			}
+		}
+	}
+	return merged, nil
 }
 func hasGameOption(options []GameOption, kind string) bool {
 	for _, option := range options {

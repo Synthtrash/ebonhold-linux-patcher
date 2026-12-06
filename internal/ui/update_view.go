@@ -119,9 +119,15 @@ func (u *launcherUI) updateFilesOnly(verify bool) {
 }
 
 func (u *launcherUI) runUpdate(rootPath, profile string, settings launcher.GameSettings, verify bool, afterUpdate func()) {
-	if !verify && profile != "roguelike" && launcher.PTRNeedsInstall(rootPath) {
-		u.showErr(u.tr("Update failed"), errors.New("This copy needs its first PTR install. Switch to the PTR profile before updating."))
-		return
+	if !verify {
+		if pending := launcher.PendingInstallSlug(rootPath); pending != "" && pending != profile {
+			if pending == launcher.PTRGameSlug {
+				u.showErr(u.tr("Update failed"), errors.New("This copy needs its first PTR install. Switch to the PTR profile before updating."))
+			} else {
+				u.showErr(u.tr("Update failed"), fmt.Errorf("This copy needs its first %s install. Switch to the %s profile before updating.", pending, pending))
+			}
+			return
+		}
 	}
 	opCtx, opCancel := context.WithCancel(u.windowCtx)
 	u.mu.Lock()
@@ -175,7 +181,11 @@ func (u *launcherUI) runUpdate(rootPath, profile string, settings launcher.GameS
 			return
 		}
 		u.showAuthWarning(updateAuth)
-		u.post(u.refreshAfterSignIn)
+		games := manifest.Data.Games
+		u.post(func() {
+			u.applyDiscoveredGames(games)
+			u.refreshAfterSignIn()
+		})
 		up := launcher.NewUpdater(u.api, updateAuth, rootPath)
 		opts := launcher.UpdateOptions{GameSlug: profile, Verify: verify, Language: settings.Language, ManageHD: settings.ManageHD, HDCharacters: settings.HDCharacters, HDCreatures: settings.HDCreatures}
 		result, e := up.Run(opCtx, manifest, token, opts, func(p launcher.Progress) {
@@ -346,7 +356,7 @@ func (u *launcherUI) refreshUpdateUI() {
 	canPlay := u.prefs.ValidateLaunchTargetForProfile(u.prefs.GameSlug, target) == nil
 	updateBeforePlay := u.prefs.GameSettingsForProfile(profile).UpdateBeforePlay
 	u.mu.Unlock()
-	ptrNeedsInstall := clientReady && profile == "roguelike" && launcher.PTRNeedsInstall(rootPath)
+	ptrNeedsInstall := clientReady && launcher.ProfileNeedsInstall(rootPath, profile)
 	waitingForSignIn := clientReady && !u.updateInProgress && (!u.sessionChecked || u.signInNeeded)
 	noChanges := false
 	switch {
@@ -371,8 +381,14 @@ func (u *launcherUI) refreshUpdateUI() {
 		u.homeDescription.SetText(u.tr("Use your Project Ebonhold account to update files."))
 	case ptrNeedsInstall && !u.updateFailed:
 		u.updateState.Text, u.updateState.Color = u.tr("READY TO UPDATE"), hexColor(colorAmber)
-		u.homeHeading.SetText(u.tr("Update this PTR copy before playing."))
-		u.homeDescription.SetText(u.tr("Choose Install PTR once to prepare this copy."))
+		if profile == launcher.PTRGameSlug {
+			u.homeHeading.SetText(u.tr("Update this PTR copy before playing."))
+			u.homeDescription.SetText(u.tr("Choose Install PTR once to prepare this copy."))
+		} else {
+			name := u.profileShortName(profile)
+			u.homeHeading.SetText(u.tr("Update this %s copy before playing.", name))
+			u.homeDescription.SetText(u.tr("Choose Install %s once to prepare this copy.", name))
+		}
 	case !u.updateHasRun:
 		u.updateState.Text, u.updateState.Color = u.tr("READY TO UPDATE"), hexColor(colorAmber)
 		switch {
@@ -451,14 +467,18 @@ func (u *launcherUI) refreshUpdateUI() {
 	}
 	u.updateState.Refresh()
 
-	actionLabel := "Update files"
+	actionLabel := u.tr("Update files")
 	if ptrNeedsInstall {
-		actionLabel = "Install PTR"
+		if profile == launcher.PTRGameSlug {
+			actionLabel = u.tr("Install PTR")
+		} else {
+			actionLabel = u.tr("Install %s", u.profileShortName(profile))
+		}
 	}
 	if u.updateFailed && !u.updateVerify {
-		actionLabel = "Retry update"
+		actionLabel = u.tr("Retry update")
 	}
-	u.updateBtn.SetText(u.tr(actionLabel))
+	u.updateBtn.SetText(actionLabel)
 	u.updateActivityButton.SetText(u.updateBtn.Text)
 	u.verifyActivityButton.SetText(u.tr("Verify files"))
 
@@ -478,8 +498,15 @@ func (u *launcherUI) refreshUpdateUI() {
 	setEnabled(u.browse, !busy)
 	setEnabled(u.browseExecutable, !busy)
 	setEnabled(u.searchFolders, !busy)
-	setEnabled(u.homeProdBtn, !busy)
-	setEnabled(u.homePTRBtn, !busy)
+	for _, btn := range u.homeProfileButtons {
+		setEnabled(btn, !busy)
+	}
+	if u.refreshRealmsBtn != nil {
+		setEnabled(u.refreshRealmsBtn, !busy)
+	}
+	if u.setupRefreshRealmsBtn != nil {
+		setEnabled(u.setupRefreshRealmsBtn, !busy)
+	}
 	u.syncHomeProfileButtons()
 	setEnabled(u.openFolderButton, clientReady && !busy)
 	setEnabled(u.settingsButton, !busy)

@@ -29,6 +29,7 @@ type CLIOptions struct {
 	Quick         bool
 	Full          bool
 	Status        bool
+	ListGames     bool
 	GameSlug      string
 	ClientDir     string
 	ListAddons    bool
@@ -80,6 +81,8 @@ func ParseArgs(args []string) (CLIOptions, error) {
 			opts.Full = true
 		case arg == "--status":
 			opts.Status = true
+		case arg == "--list-games":
+			opts.ListGames = true
 		case strings.HasPrefix(arg, "--game="):
 			opts.GameSlug = strings.TrimPrefix(arg, "--game=")
 			if opts.GameSlug == "" {
@@ -150,26 +153,29 @@ func validateCLIOptions(o CLIOptions) error {
 	if o.Verify && (o.SelectAddons || o.Addons != "") {
 		return errors.New("--verify cannot be combined with addon installation")
 	}
-	if o.Status && (o.Verify || o.DryRun || o.Quick || o.Full || o.ListAddons || o.CheckAddons || o.SelectAddons || o.RemoveAddons || o.Addons != "" || len(o.GameArguments) > 0) {
+	if o.Status && (o.ListGames || o.Verify || o.DryRun || o.Quick || o.Full || o.ListAddons || o.CheckAddons || o.SelectAddons || o.RemoveAddons || o.Addons != "" || len(o.GameArguments) > 0) {
 		return errors.New("--status cannot be combined with update, addon, or game-launch options")
 	}
-	if (o.ListAddons || o.CheckAddons) && (o.Status || o.Verify || o.DryRun || o.Quick || o.Full || o.ListAddons && o.CheckAddons || o.SelectAddons || o.RemoveAddons || o.Addons != "" || len(o.GameArguments) > 0) {
+	if o.ListGames && (o.Status || o.Verify || o.DryRun || o.Quick || o.Full || o.ListAddons || o.CheckAddons || o.SelectAddons || o.RemoveAddons || o.Addons != "" || o.GameSlug != "" || len(o.GameArguments) > 0) {
+		return errors.New("--list-games cannot be combined with update, addon, game-selection, or game-launch options")
+	}
+	if (o.ListAddons || o.CheckAddons) && (o.Status || o.ListGames || o.Verify || o.DryRun || o.Quick || o.Full || o.ListAddons && o.CheckAddons || o.SelectAddons || o.RemoveAddons || o.Addons != "" || len(o.GameArguments) > 0) {
 		return errors.New("addon report modes cannot be combined with update, addon, or game-launch options")
 	}
-	if o.RemoveAddons && (o.Status || o.Verify || o.DryRun || o.Quick || o.Full || o.ListAddons || o.CheckAddons || o.SelectAddons || o.Addons != "" || len(o.GameArguments) > 0) {
+	if o.RemoveAddons && (o.Status || o.ListGames || o.Verify || o.DryRun || o.Quick || o.Full || o.ListAddons || o.CheckAddons || o.SelectAddons || o.Addons != "" || len(o.GameArguments) > 0) {
 		return errors.New("addon removal cannot be combined with update, addon, or game-launch options")
 	}
-	if o.ForgetLogin && (o.Relogin || o.Verify || o.DryRun || o.Status || o.Quick || o.Full || o.ListAddons || o.CheckAddons || o.SelectAddons || o.RemoveAddons || o.Addons != "" || len(o.GameArguments) > 0) {
+	if o.ForgetLogin && (o.Relogin || o.ListGames || o.Verify || o.DryRun || o.Status || o.Quick || o.Full || o.ListAddons || o.CheckAddons || o.SelectAddons || o.RemoveAddons || o.Addons != "" || len(o.GameArguments) > 0) {
 		return errors.New("--forget-login cannot be combined with another mode or game arguments")
 	}
 	if o.Relogin && (o.ForgetLogin || o.Verify || o.DryRun) {
 		return errors.New("--relogin cannot be combined with --forget-login, --verify, or --dry-run")
 	}
-	if o.GUI && (o.Help || o.Debug || o.Verify || o.DryRun || o.Quick || o.Full || o.Status || o.GameSlug != "" || o.ClientDir != "" || o.ListAddons || o.CheckAddons || o.SelectAddons || o.RemoveAddons || o.Addons != "" || o.Quiet || o.Relogin || o.ForgetLogin || len(o.GameArguments) > 0) {
+	if o.GUI && (o.Help || o.Debug || o.ListGames || o.Verify || o.DryRun || o.Quick || o.Full || o.Status || o.GameSlug != "" || o.ClientDir != "" || o.ListAddons || o.CheckAddons || o.SelectAddons || o.RemoveAddons || o.Addons != "" || o.Quiet || o.Relogin || o.ForgetLogin || len(o.GameArguments) > 0) {
 		return errors.New("--gui must be used by itself")
 	}
 	if o.Language != "" || o.HDCharacters || o.HDCreatures || len(o.OptionSlugs) > 0 {
-		if o.Status || o.ListAddons || o.CheckAddons || o.RemoveAddons || o.ForgetLogin || o.GUI || o.Full {
+		if o.Status || o.ListGames || o.ListAddons || o.CheckAddons || o.RemoveAddons || o.ForgetLogin || o.GUI || o.Full {
 			return errors.New("game options require an update or verification without --full")
 		}
 	}
@@ -187,7 +193,8 @@ Options:
   --quick           Standalone check of required game patch files (never limits an update before launch)
   --full            Include optional common and game files
   --status          Show realm status and exit
-  --game=SLUG       Select manifest: roguelike-prod (default) or roguelike
+  --list-games      List available game slugs and realmlists from the server and exit
+  --game=SLUG       Select manifest slug (default: roguelike-prod; see --list-games)
   --client-dir=PATH  Use a game client folder different from the launcher folder
   --list-addons     List the official add-on catalog and exit
   --check-addons    Check launcher-managed add-ons for updates
@@ -357,28 +364,41 @@ func RunCLI(ctx context.Context, api API, root string, args []string, console *C
 	}
 
 	if opts.GameSlug == "" {
-		opts.GameSlug = "roguelike-prod"
+		opts.GameSlug = DefaultGameSlug
 	}
 	var prefs Preferences
-	if !opts.Status && !opts.ListAddons && !opts.CheckAddons {
-		if !opts.Verify && !opts.DryRun && opts.GameSlug != "roguelike" && PTRNeedsInstall(root) {
-			return errors.New("this folder needs its first PTR install; use --game=roguelike with this folder")
+	if !opts.Status && !opts.ListGames && !opts.ListAddons && !opts.CheckAddons {
+		if !opts.Verify && !opts.DryRun {
+			if pending := PendingInstallSlug(root); pending != "" && opts.GameSlug != pending {
+				if pending == PTRGameSlug {
+					return errors.New("this folder needs its first PTR install; use --game=roguelike with this folder")
+				}
+				return fmt.Errorf("this folder needs its first %s install; use --game=%s with this folder", pending, pending)
+			}
 		}
 		if prefsStore, storeErr := NewPreferencesStore(); storeErr == nil {
 			prefs, err = prefsStore.Load()
 			if err != nil {
 				return err
 			}
-			for _, saved := range [...]struct{ slug, name string }{
-				{"roguelike-prod", "Production"},
-				{"roguelike", "PTR"},
-			} {
-				if opts.GameSlug == saved.slug {
+			for _, savedSlug := range prefs.ProfileSlugs() {
+				if opts.GameSlug == savedSlug {
 					continue
 				}
-				roots := Preferences{ProductionRoot: root, PTRRoot: prefs.RootForProfile(saved.slug)}
+				savedRoot := prefs.RootForProfile(savedSlug)
+				if strings.TrimSpace(savedRoot) == "" {
+					continue
+				}
+				roots := Preferences{ProductionRoot: root, PTRRoot: savedRoot}
 				if err := roots.ValidateRoots(); err != nil {
-					return fmt.Errorf("client folder conflicts with the saved %s folder; use --game=%s with that folder or choose a separate --client-dir: %w", saved.name, saved.slug, err)
+					name := savedSlug
+					switch savedSlug {
+					case DefaultGameSlug:
+						name = "Production"
+					case PTRGameSlug:
+						name = "PTR"
+					}
+					return fmt.Errorf("client folder conflicts with the saved %s folder; use --game=%s with that folder or choose a separate --client-dir: %w", name, savedSlug, err)
 				}
 			}
 		}
@@ -391,6 +411,10 @@ func RunCLI(ctx context.Context, api API, root string, args []string, console *C
 	}
 	if err != nil {
 		return err
+	}
+	if opts.ListGames {
+		writeGamesList(console.Out, manifest.Data.Games, opts.Quiet)
+		return nil
 	}
 	status, statusErr := api.Status(ctx, token)
 	if statusErr != nil {
@@ -558,12 +582,52 @@ func RunCLI(ctx context.Context, api API, root string, args []string, console *C
 		}
 	}
 	if len(opts.GameArguments) > 0 && !opts.Verify && !opts.DryRun {
-		if PTRNeedsInstall(root) {
-			return errors.New("finish installing the PTR copy before launching it")
+		if pending := PendingInstallSlug(root); pending != "" {
+			if pending == PTRGameSlug {
+				return errors.New("finish installing the PTR copy before launching it")
+			}
+			return fmt.Errorf("finish installing the %s copy before launching it", pending)
 		}
 		return runGame(ctx, opts.GameArguments, console)
 	}
 	return nil
+}
+
+func writeGamesList(out io.Writer, games []Game, quiet bool) {
+	if len(games) == 0 {
+		if !quiet {
+			fmt.Fprintln(out, "No games are currently available.")
+		}
+		return
+	}
+	if quiet {
+		for _, g := range games {
+			fmt.Fprintln(out, g.Slug)
+		}
+		return
+	}
+	fmt.Fprintln(out, "Available games:")
+	for _, g := range games {
+		fmt.Fprintf(out, "  %s", g.Slug)
+		if name := g.DisplayName(); name != "" && !strings.EqualFold(name, g.Slug) {
+			fmt.Fprintf(out, " — %s", name)
+		}
+		var details []string
+		if realm := sanitizeGameLabel(g.Realmlist); realm != "" {
+			details = append(details, "realmlist: "+realm)
+		}
+		if realmName := sanitizeGameLabel(g.RealmName); realmName != "" {
+			details = append(details, "realm: "+realmName)
+		}
+		if source := g.FileSourceSlug; ValidGameSlug(source) && source != g.Slug {
+			details = append(details, "files from: "+source)
+		}
+		if opensAt := sanitizeGameLabel(g.OpensAt); opensAt != "" {
+			details = append(details, "opens: "+opensAt)
+		}
+		details = append(details, fmt.Sprintf("%d files", len(g.Files)))
+		fmt.Fprintf(out, " (%s)\n", strings.Join(details, ", "))
+	}
 }
 
 func selectGame(manifest Manifest, slug string) (Game, error) {
