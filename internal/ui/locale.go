@@ -548,4 +548,8 @@ var frenchText = map[string]string{
 	"Choose Install %s once to prepare this copy.":                              "Cliquez sur « Installer %s » pour préparer cette copie.",
 	"Install %s":                                                                "Installer %s",
 	"On Home, sign in if asked and choose Install %s.":                          "Dans « Accueil », connectez-vous si nécessaire, puis cliquez sur « Installer %s ».",
+	"Copy installed add-ons (Interface/AddOns)":                                 "Copier les extensions installées (Interface/AddOns)",
+	"Copy WoW settings, SavedVariables, and macros (WTF)":                       "Copier les réglages WoW, SavedVariables et macros (WTF)",
+	"Copies your existing game files into a separate PTR folder so both realms stay independent. You can also choose to copy add-ons and UI settings.":   "Copie vos fichiers de jeu existants dans un dossier PTR distinct pour garder les deux royaumes séparés. Vous pouvez aussi copier vos extensions et réglages.",
+	"Copies your existing game files into a separate %s folder so both realms stay independent. You can also choose to copy add-ons and UI settings.":    "Copie vos fichiers de jeu existants dans un dossier %s distinct pour garder les deux royaumes séparés. Vous pouvez aussi copier vos extensions et réglages.",
 }

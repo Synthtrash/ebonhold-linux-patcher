@@ -389,6 +389,8 @@ type launcherUI struct {
 	browseExecutable    *widget.Button
 	searchFolders       *widget.Button
 	copyPTR             *widget.Button
+	copyPTRHint         *widget.Label
+	copyPTRHintRow      *fyne.Container
 	targetButton        *widget.Button
 	copyPreset          *widget.Button
 	testLaunch          *widget.Button

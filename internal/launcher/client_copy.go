@@ -79,6 +79,13 @@ func pendingInstallSlugIn(install *os.Root) (string, error) {
 	return PTRGameSlug, nil
 }
 
+// ClientCopyOptions configures an independent copy of a Production client.
+type ClientCopyOptions struct {
+	GameSlug     string
+	CopyAddons   bool
+	CopySettings bool
+}
+
 // CopyClient makes an independent copy of a Production client for PTR.
 // The destination must not exist. The copy needs its first PTR update before Play.
 func CopyClient(ctx context.Context, source, destination string) error {
@@ -88,6 +95,13 @@ func CopyClient(ctx context.Context, source, destination string) error {
 // CopyClientForProfile makes an independent copy of a Production client for gameSlug.
 // The destination must not exist. The copy needs its first update for gameSlug before Play.
 func CopyClientForProfile(ctx context.Context, source, destination, gameSlug string) error {
+	return CopyClientWithOptions(ctx, source, destination, ClientCopyOptions{GameSlug: gameSlug})
+}
+
+// CopyClientWithOptions makes an independent copy of a Production client using opts.
+// Private launcher credentials, Cache, Screenshots, and Logs are never copied.
+func CopyClientWithOptions(ctx context.Context, source, destination string, opts ClientCopyOptions) error {
+	gameSlug := opts.GameSlug
 	if gameSlug == "" {
 		gameSlug = PTRGameSlug
 	}
@@ -105,9 +119,9 @@ func CopyClientForProfile(ctx context.Context, source, destination, gameSlug str
 		return err
 	}
 	defer os.RemoveAll(stage)
-	if err := walkClient(ctx, src, entries, stage, func(from, to string, info os.FileInfo) error {
+	if err := walkClient(ctx, src, entries, stage, opts, func(from, to string, info os.FileInfo) error {
 		if info.IsDir() {
-			return os.Mkdir(to, info.Mode().Perm()|0700)
+			return os.MkdirAll(to, info.Mode().Perm()|0700)
 		}
 		return copyFile(ctx, from, to)
 	}); err != nil {
@@ -138,6 +152,11 @@ func CopyClientForProfile(ctx context.Context, source, destination, gameSlug str
 // bytes available to the caller on the destination filesystem. Filesystem
 // allocation and metadata overhead are not included; it does not create destination.
 func ClientCopySpace(ctx context.Context, source, destination string) (needed, available uint64, err error) {
+	return ClientCopySpaceWithOptions(ctx, source, destination, ClientCopyOptions{})
+}
+
+// ClientCopySpaceWithOptions estimates copied bytes including any optional folders selected in opts.
+func ClientCopySpaceWithOptions(ctx context.Context, source, destination string, opts ClientCopyOptions) (needed, available uint64, err error) {
 	src, dst, entries, err := prepareClientCopy(source, destination)
 	if err != nil {
 		return 0, 0, err
@@ -162,7 +181,7 @@ func ClientCopySpace(ctx context.Context, source, destination string) (needed, a
 	} else {
 		available = stat.Bavail * bytesPerBlock
 	}
-	err = walkClient(ctx, src, entries, "", func(_ string, _ string, info os.FileInfo) error {
+	err = walkClient(ctx, src, entries, "", opts, func(_ string, _ string, info os.FileInfo) error {
 		if info.IsDir() {
 			return nil
 		}
@@ -222,18 +241,27 @@ func prepareClientCopy(source, destination string) (src, dst string, entries []o
 	return src, dst, entries, nil
 }
 
-func walkClient(ctx context.Context, source string, entries []os.DirEntry, destination string, visit func(string, string, os.FileInfo) error) error {
+func walkClient(ctx context.Context, source string, entries []os.DirEntry, destination string, opts ClientCopyOptions, visit func(string, string, os.FileInfo) error) error {
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		name := entry.Name()
 		from, to := filepath.Join(source, name), filepath.Join(destination, name)
-		if name == "Data" && entry.IsDir() {
+		switch {
+		case name == "Data" && entry.IsDir():
 			if err := walkClientData(ctx, from, to, visit); err != nil {
 				return err
 			}
-		} else if entry.Type()&os.ModeSymlink == 0 && !entry.IsDir() && isGameBinary(name) {
+		case opts.CopyAddons && strings.EqualFold(name, "Interface") && entry.IsDir():
+			if err := walkClientAddons(ctx, from, to, visit); err != nil {
+				return err
+			}
+		case opts.CopySettings && strings.EqualFold(name, "WTF") && entry.IsDir():
+			if err := walkOptionalDir(ctx, from, to, false, visit); err != nil {
+				return err
+			}
+		case entry.Type()&os.ModeSymlink == 0 && !entry.IsDir() && isGameBinary(name):
 			info, err := os.Lstat(from)
 			if err != nil {
 				return err
@@ -244,6 +272,80 @@ func walkClient(ctx context.Context, source string, entries []os.DirEntry, desti
 			if err := visit(from, to, info); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func walkClientAddons(ctx context.Context, interfaceSrc, interfaceDst string, visit func(string, string, os.FileInfo) error) error {
+	info, err := os.Lstat(interfaceSrc)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("unsafe Interface directory: %s", interfaceSrc)
+	}
+	entries, err := os.ReadDir(interfaceSrc)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !strings.EqualFold(entry.Name(), "AddOns") || !entry.IsDir() {
+			continue
+		}
+		addonsSrc := filepath.Join(interfaceSrc, entry.Name())
+		addonsDst := filepath.Join(interfaceDst, entry.Name())
+		if err := walkOptionalDir(ctx, addonsSrc, addonsDst, true, visit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func walkOptionalDir(ctx context.Context, source, destination string, allowAddonState bool, visit func(string, string, os.FileInfo) error) error {
+	info, err := os.Lstat(source)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("unsafe client directory: %s", source)
+	}
+	if err := visit(source, destination, info); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(source)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") && !(allowAddonState && name == ".ebonhold-launcher-addons.json") {
+			continue
+		}
+		from, to := filepath.Join(source, name), filepath.Join(destination, name)
+		child, err := os.Lstat(from)
+		if err != nil {
+			return err
+		}
+		if child.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlink in copied folder: %s", from)
+		}
+		if child.IsDir() {
+			if err := walkOptionalDir(ctx, from, to, false, visit); err != nil {
+				return err
+			}
+		} else if child.Mode().IsRegular() {
+			if err := visit(from, to, child); err != nil {
+				return err
+			}
+		} else {
+			return fmt.Errorf("unsupported file in copied folder: %s", from)
 		}
 	}
 	return nil
