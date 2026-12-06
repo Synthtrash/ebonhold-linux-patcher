@@ -204,6 +204,11 @@ func (u *Updater) Run(ctx context.Context, manifest Manifest, token string, opts
 		}()
 	}
 
+	cache := loadHashCache(u.root)
+	if !opts.DryRun {
+		defer cache.Save()
+	}
+	checkNow := time.Now()
 	type checkOutcome struct {
 		missing    bool
 		mismatched bool
@@ -240,16 +245,21 @@ func (u *Updater) Run(ctx context.Context, manifest Manifest, token string, opts
 				info, err := os.Lstat(path)
 				if errors.Is(err, os.ErrNotExist) {
 					outcomes[idx].missing = true
+					cache.Delete(f.Path)
 				} else if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 					outcomes[idx].err = fmt.Errorf("unsafe destination: %s", f.Path)
 					cancelCheck()
 					return
 				} else if !installOnlyIfMissing(f) {
-					actual, err := fileMD5(checkCtx, path)
-					if err != nil {
-						outcomes[idx].err = err
-						cancelCheck()
-						return
+					actual, hit := cache.Lookup(f.Path, info, checkNow)
+					if !hit {
+						actual, err = hashFileForCheck(checkCtx, path)
+						if err != nil {
+							outcomes[idx].err = err
+							cancelCheck()
+							return
+						}
+						cache.Store(f.Path, info, actual)
 					}
 					want, _ := manifestMD5(f.Hash)
 					if actual != want {
@@ -300,6 +310,26 @@ func (u *Updater) Run(ctx context.Context, manifest Manifest, token string, opts
 	result.Token = newToken
 	result.Downloaded = len(needed) - len(failed)
 	result.FilesUpdated = result.Downloaded > 0
+	if result.Downloaded > 0 {
+		failedSet := make(map[string]bool, len(failed))
+		for _, item := range failed {
+			failedSet[item.Path] = true
+		}
+		for _, f := range needed {
+			if failedSet[f.Path] || installOnlyIfMissing(f) {
+				continue
+			}
+			want, err := manifestMD5(f.Hash)
+			if err != nil {
+				continue
+			}
+			if path, err := u.destination(f.Path); err == nil {
+				if info, err := os.Lstat(path); err == nil {
+					cache.Store(f.Path, info, want)
+				}
+			}
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
@@ -470,6 +500,8 @@ func (u *Updater) destination(rel string) (string, error) {
 	return current, nil
 }
 
+var hashFileForCheck = fileMD5
+
 func fileMD5(ctx context.Context, path string) (string, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -491,6 +523,8 @@ func fileMD5(ctx context.Context, path string) (string, error) {
 }
 
 func (u *Updater) verify(ctx context.Context, files []ManifestFile, result UpdateResult, progress ProgressFunc) (UpdateResult, error) {
+	cache := loadHashCache(u.root)
+	defer cache.Save()
 	type verifyOutcome struct {
 		issue  string
 		detail string
@@ -518,7 +552,7 @@ func (u *Updater) verify(ctx context.Context, files []ManifestFile, result Updat
 				var got string
 				path, err := u.destination(f.Path)
 				if err == nil {
-					got, err = fileMD5(ctx, path)
+					got, err = hashFileForCheck(ctx, path)
 				}
 				if ctx.Err() != nil {
 					return
@@ -528,10 +562,20 @@ func (u *Updater) verify(ctx context.Context, files []ManifestFile, result Updat
 				switch {
 				case errors.Is(err, os.ErrNotExist):
 					issue, detail = "missing", "file is missing"
+					cache.Delete(f.Path)
 				case err != nil:
 					issue, detail = "unreadable", err.Error()
 				case !installOnlyIfMissing(f) && got != want:
 					issue, detail = "mismatch", "checksum mismatch"
+					if info, statErr := os.Lstat(path); statErr == nil {
+						cache.Store(f.Path, info, got)
+					}
+				default:
+					if !installOnlyIfMissing(f) {
+						if info, statErr := os.Lstat(path); statErr == nil {
+							cache.Store(f.Path, info, got)
+						}
+					}
 				}
 				outcomes[idx] = verifyOutcome{issue: issue, detail: detail}
 				if progress != nil {
