@@ -757,3 +757,177 @@ func TestCheckRealmsDiscoversNewGameSlugAndPersistsIsolatedProfile(t *testing.T)
 		t.Fatalf("persisted preferences = %+v", loaded)
 	}
 }
+
+type gatedPlayAPI struct {
+	playTestAPI
+	entered chan struct{}
+	release chan struct{}
+	gated   atomic.Bool
+}
+
+func (a *gatedPlayAPI) Games(ctx context.Context, token string) (launcher.Manifest, error) {
+	if a.gated.Load() {
+		select {
+		case a.entered <- struct{}{}:
+		case <-ctx.Done():
+			return launcher.Manifest{}, ctx.Err()
+		}
+		select {
+		case <-a.release:
+		case <-ctx.Done():
+			return launcher.Manifest{}, ctx.Err()
+		}
+	}
+	return a.playTestAPI.Games(ctx, token)
+}
+
+func TestQuietPrePlayCheckStaysSilentAndPreservesHomeState(t *testing.T) {
+	const patch = "Data/patch-test.MPQ"
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "launched")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("LAUNCH_TEST_MARKER", marker)
+	if err := os.WriteFile(filepath.Join(dir, "bottles-cli"), []byte(`#!/bin/sh
+set -eu
+case "$1" in
+--json) printf '%s\n' '{"Test bottle":{}}' ;;
+run) printf 'ok' > "$LAUNCH_TEST_MARKER" ;;
+*) exit 1 ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	hash := md5.Sum([]byte(playTestPatch))
+	api := &gatedPlayAPI{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}, 1),
+	}
+	api.token = "test-token"
+	api.manifest = launcher.Manifest{Success: true, Data: launcher.ManifestData{Games: []launcher.Game{{
+		Slug: "roguelike-prod", Files: []launcher.ManifestFile{{ID: "1", Path: patch, Hash: base64.StdEncoding.EncodeToString(hash[:])}},
+	}}}}
+
+	w, driver, root := openTestWindowWithToken(t, api, nil, api.token, nil)
+	if err := os.WriteFile(filepath.Join(root, patch), []byte(playTestPatch), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Configure Bottles launch target via Setup.
+	driver.until(t, "Home launch setup available", func() bool {
+		_, found := findControl(w.Content(), func(button *widget.Button) bool { return button.Text == "Set up launch" })
+		return found
+	})
+	tapButton(t, w.Content(), "Set up launch")
+	tapButton(t, w.Content(), "Bottles (native)")
+	tapButton(t, w.Content(), "Continue")
+	tapButton(t, w.Content(), "Choose a bottle…")
+	popup := w.Canvas().Overlays().Top()
+	form, ok := findControl(popup, func(*widget.Form) bool { return true })
+	if !ok {
+		t.Fatal("launch target form is missing")
+	}
+	field := slices.IndexFunc(form.Items, func(item *widget.FormItem) bool { return item.Text == "Bottle name" })
+	if field < 0 {
+		t.Fatal("Bottle name field is missing")
+	}
+	form.Items[field].Widget.(*widget.SelectEntry).SetText("Test bottle")
+	tapButton(t, popup, "Save")
+	tapButton(t, w.Content(), "Go to Home")
+
+	driver.until(t, "initial Home Ready to play", func() bool {
+		_, found := findControl(w.Content(), func(label *widget.Label) bool { return label.Text == "Ready to play" })
+		return found
+	})
+
+	waitLaunch := func() {
+		t.Helper()
+		driver.until(t, "launch handoff", func() bool {
+			_, found := findControl(w.Content(), func(label *widget.Label) bool {
+				return strings.HasPrefix(label.Text, "Launch requested from Bottles (native).")
+			})
+			return found
+		})
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(marker); err == nil {
+				if err := os.Remove(marker); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+		}
+		t.Fatal("Bottles did not launch")
+	}
+
+	// 1. Fresh state: quiet pre-Play check stays on Home with "Ready to play" during and after launch.
+	api.gated.Store(true)
+	tapButton(t, w.Content(), "Play")
+	select {
+	case <-api.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("quiet pre-Play check did not request manifest")
+	}
+	if _, found := findControl(w.Content(), func(label *widget.Label) bool { return label.Text == "Ready to play" }); !found {
+		t.Fatal("Home did not keep Ready to play heading during quiet pre-Play check")
+	}
+	if _, found := findControl(w.Content(), func(label *widget.Label) bool { return label.Text == "Updating Ebonhold" }); found {
+		t.Fatal("quiet pre-Play check unexpectedly showed Updating Ebonhold")
+	}
+	api.release <- struct{}{}
+	waitLaunch()
+	driver.until(t, "Play re-enabled after quiet check", func() bool {
+		b, found := findControl(w.Content(), func(button *widget.Button) bool { return button.Text == "Play" })
+		return found && !b.Disabled()
+	})
+	if _, found := findControl(w.Content(), func(label *widget.Label) bool { return label.Text == "Ready to play" }); !found {
+		t.Fatal("Home did not preserve Ready to play after no-op quiet pre-Play check")
+	}
+
+	// 2. After Verify files: quiet pre-Play check preserves the verified state during and after launch.
+	api.gated.Store(false)
+	tapButton(t, w.Content(), "Verify files")
+	driver.until(t, "verification finished", func() bool {
+		_, found := findControl(w.Content(), func(label *widget.Label) bool {
+			return strings.Contains(label.Text, "Verification complete")
+		})
+		return found
+	})
+	tapButton(t, w.Content(), "Home")
+	driver.until(t, "Home shows verified heading", func() bool {
+		_, found := findControl(w.Content(), func(label *widget.Label) bool { return label.Text == "Your game files are ready" })
+		return found
+	})
+
+	api.gated.Store(true)
+	tapButton(t, w.Content(), "Play")
+	select {
+	case <-api.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("second quiet pre-Play check did not request manifest")
+	}
+	if _, found := findControl(w.Content(), func(label *widget.Label) bool { return label.Text == "Your game files are ready" }); !found {
+		t.Fatal("Home did not preserve verified heading during quiet pre-Play check")
+	}
+	if _, found := findControl(w.Content(), func(label *widget.Label) bool {
+		return label.Text == "Verification checked 1 files; all matched the selected profile."
+	}); !found {
+		t.Fatal("Home did not preserve verified file count during quiet pre-Play check")
+	}
+	if _, found := findControl(w.Content(), func(label *widget.Label) bool { return label.Text == "Verifying game files" }); found {
+		t.Fatal("quiet pre-Play check unexpectedly showed Verifying game files")
+	}
+	api.release <- struct{}{}
+	waitLaunch()
+	driver.until(t, "Play re-enabled after second quiet check", func() bool {
+		b, found := findControl(w.Content(), func(button *widget.Button) bool { return button.Text == "Play" })
+		return found && !b.Disabled()
+	})
+	if _, found := findControl(w.Content(), func(label *widget.Label) bool { return label.Text == "Your game files are ready" }); !found {
+		t.Fatal("Home did not preserve verified heading after no-op quiet pre-Play check")
+	}
+	if _, found := findControl(w.Content(), func(label *widget.Label) bool {
+		return label.Text == "Verification checked 1 files; all matched the selected profile."
+	}); !found {
+		t.Fatal("Home did not preserve verified file count after no-op quiet pre-Play check")
+	}
+}

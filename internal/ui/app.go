@@ -319,6 +319,7 @@ type launcherUI struct {
 	updateResult      launcher.UpdateResult
 	updateHasRun      bool
 	updateInProgress  bool
+	updateQuietCheck  bool
 	updateFailed      bool
 	updateVerify      bool
 	updateCanceled    bool
