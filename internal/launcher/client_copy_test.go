@@ -113,6 +113,69 @@ func TestCopyClientForExtraProfileGatesUntilMatchingUpdate(t *testing.T) {
 	}
 }
 
+func TestCopyClientWithOptionalAddonsAndSettings(t *testing.T) {
+	source := t.TempDir()
+	for path, contents := range map[string]string{
+		"Wow.exe":                                       "wow",
+		"Data/base.MPQ":                                 "data",
+		"Interface/AddOns/MyAddon/init.lua":             "addon code",
+		"Interface/AddOns/.ebonhold-launcher-addons.json": `{"addons":{}}`,
+		"Interface/AddOns/.hidden-backup/old.lua":       "skip hidden",
+		"WTF/Config.wtf":                                `SET gxWindow "1"`,
+		"WTF/Account/PLAYER/macros-cache.txt":           "macros",
+		".updaterToken":                                 "secret",
+		"Screenshots/shot.jpg":                          "shot",
+		"Cache/old.wdb":                                 "cache",
+	} {
+		mustWrite(t, filepath.Join(source, filepath.FromSlash(path)), []byte(contents))
+	}
+	destination := filepath.Join(t.TempDir(), "fresh-with-opts")
+	opts := ClientCopyOptions{
+		GameSlug:     "roguelike-fresh-1",
+		CopyAddons:   true,
+		CopySettings: true,
+	}
+
+	baseNeeded, _, err := ClientCopySpace(context.Background(), source, destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	optsNeeded, _, err := ClientCopySpaceWithOptions(context.Background(), source, destination, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optsNeeded <= baseNeeded {
+		t.Fatalf("ClientCopySpaceWithOptions (%d) should exceed base (%d)", optsNeeded, baseNeeded)
+	}
+
+	if err := CopyClientWithOptions(context.Background(), source, destination, opts); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"Wow.exe":                                         "wow",
+		"Data/base.MPQ":                                   "data",
+		"Interface/AddOns/MyAddon/init.lua":               "addon code",
+		"Interface/AddOns/.ebonhold-launcher-addons.json": `{"addons":{}}`,
+		"WTF/Config.wtf":                                  `SET gxWindow "1"`,
+		"WTF/Account/PLAYER/macros-cache.txt":             "macros",
+	} {
+		got, err := os.ReadFile(filepath.Join(destination, filepath.FromSlash(path)))
+		if err != nil || string(got) != want {
+			t.Fatalf("copied %s = %q, %v; want %q", path, got, err, want)
+		}
+	}
+	for _, skipped := range []string{
+		".updaterToken",
+		"Screenshots/shot.jpg",
+		"Cache/old.wdb",
+		"Interface/AddOns/.hidden-backup/old.lua",
+	} {
+		if _, err := os.Lstat(filepath.Join(destination, filepath.FromSlash(skipped))); !os.IsNotExist(err) {
+			t.Fatalf("private or hidden path %s was copied (err %v)", skipped, err)
+		}
+	}
+}
+
 func TestClientCopySpaceCountsCopiedFilesWithoutCreatingDestination(t *testing.T) {
 	source, parent := t.TempDir(), t.TempDir()
 	for path, contents := range map[string]string{

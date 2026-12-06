@@ -28,6 +28,9 @@ func (u *launcherUI) buildSetupView() fyne.CanvasObject {
 		widget.NewButton(u.tr("I need to install it"), func() { showInstallHelp(u.w, u.tr) }),
 	)
 	u.copyPTR = widget.NewButton(u.tr("Create PTR copy…"), u.onCopyPTRTapped)
+	u.copyPTRHint = wrappedLabel("")
+	u.copyPTRHint.Importance = widget.LowImportance
+	u.copyPTRHintRow = flushText(u.copyPTRHint)
 	u.setupRefreshRealmsBtn = widget.NewButton(u.tr("Check realms"), u.onRefreshRealmsTapped)
 	u.setupRefreshRealmsBtn.Importance = widget.LowImportance
 
@@ -79,6 +82,7 @@ func (u *launcherUI) buildSetupView() fyne.CanvasObject {
 			),
 		),
 		u.copyPTR,
+		u.copyPTRHintRow,
 	)
 
 	managerOptions := make([]fyne.CanvasObject, 0, len(u.managerChoices)-1)
@@ -393,7 +397,7 @@ func (u *launcherUI) onCopyPTRTapped() {
 		u.setupNotice.SetText(u.tr("Choose the Production client folder in Setup."))
 		return
 	}
-	beginCopy := func(path string) {
+	beginCopy := func(path string, opts launcher.ClientCopyOptions) {
 		if !canCopy() {
 			return
 		}
@@ -407,7 +411,7 @@ func (u *launcherUI) onCopyPTRTapped() {
 		go func() {
 			defer u.copyWork.Done()
 			defer opCancel()
-			err := launcher.CopyClientForProfile(opCtx, source, path, targetProfile)
+			err := launcher.CopyClientWithOptions(opCtx, source, path, opts)
 			canceled := errors.Is(err, context.Canceled)
 			u.post(func() {
 				u.setCopyActivity("", nil)
@@ -481,21 +485,30 @@ func (u *launcherUI) onCopyPTRTapped() {
 		checkingSpaceMsg = u.tr("Checking space for the %s copy…", profileName)
 		firstUpdateHint = u.tr("The first update may need more space.")
 	}
+	copyAddons := widget.NewCheck(u.tr("Copy installed add-ons (Interface/AddOns)"), nil)
+	copySettings := widget.NewCheck(u.tr("Copy WoW settings, SavedVariables, and macros (WTF)"), nil)
 	form := dialog.NewForm(dialogTitle, u.tr("Check space"), u.tr("Cancel"), []*widget.FormItem{
 		widget.NewFormItem("", wrappedLabel(u.tr("Choose a new folder for the base game files. Your existing game files and sign-in stay untouched."))),
 		widget.NewFormItem(folderLabel, destination),
+		widget.NewFormItem("", copyAddons),
+		widget.NewFormItem("", copySettings),
 	}, func(ok bool) {
 		if !ok || !canCopy() {
 			return
 		}
 		path := filepath.Clean(strings.TrimSpace(destination.Text))
+		copyOpts := launcher.ClientCopyOptions{
+			GameSlug:     targetProfile,
+			CopyAddons:   copyAddons.Checked,
+			CopySettings: copySettings.Checked,
+		}
 		opCtx, opCancel := context.WithCancel(u.windowCtx)
 		u.setCopyActivity(checkingSpaceMsg, opCancel)
 		u.copyWork.Add(1)
 		go func() {
 			defer u.copyWork.Done()
 			defer opCancel()
-			needed, available, err := launcher.ClientCopySpace(opCtx, source, path)
+			needed, available, err := launcher.ClientCopySpaceWithOptions(opCtx, source, path, copyOpts)
 			canceled := errors.Is(err, context.Canceled)
 			u.post(func() {
 				u.setCopyActivity("", nil)
@@ -529,7 +542,7 @@ func (u *launcherUI) onCopyPTRTapped() {
 				space.Add(wrappedLabel(firstUpdateHint))
 				d := dialog.NewCustomConfirm(dialogTitle, u.tr("Create copy"), u.tr("Cancel"), container.NewVScroll(space), func(ok bool) {
 					if ok {
-						beginCopy(path)
+						beginCopy(path, copyOpts)
 					}
 				}, u.w)
 				d.Resize(size)
@@ -537,7 +550,7 @@ func (u *launcherUI) onCopyPTRTapped() {
 			})
 		}()
 	}, u.w)
-	form.Resize(fyne.NewSize(580, 250))
+	form.Resize(fyne.NewSize(580, 320))
 	form.Show()
 }
 
@@ -603,13 +616,18 @@ func (u *launcherUI) refreshSetup() {
 	if canCopy {
 		if u.selectedGame() == launcher.PTRGameSlug {
 			u.copyPTR.SetText(u.tr("Create PTR copy…"))
+			u.copyPTRHint.SetText(u.tr("Copies your existing game files into a separate PTR folder so both realms stay independent. You can also choose to copy add-ons and UI settings."))
 		} else {
-			u.copyPTR.SetText(u.tr("Create %s copy…", u.profileShortName(u.selectedGame())))
+			name := u.profileShortName(u.selectedGame())
+			u.copyPTR.SetText(u.tr("Create %s copy…", name))
+			u.copyPTRHint.SetText(u.tr("Copies your existing game files into a separate %s folder so both realms stay independent. You can also choose to copy add-ons and UI settings.", name))
 		}
 		u.copyPTR.Show()
+		u.copyPTRHintRow.Show()
 		setEnabled(u.copyPTR, !busy)
 	} else {
 		u.copyPTR.Hide()
+		u.copyPTRHintRow.Hide()
 	}
 	rootPath, rootErr := u.clientRoot()
 	executableErr := rootErr
