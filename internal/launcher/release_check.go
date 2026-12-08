@@ -11,12 +11,19 @@ import (
 )
 
 const (
-	latestReleaseURL   = "https://api.github.com/repos/synthtrash/ebonhold-linux-patcher/releases/latest"
-	releasesBaseURL    = "https://github.com/synthtrash/ebonhold-linux-patcher/releases/"
-	releaseDownloadPfx = "https://github.com/synthtrash/ebonhold-linux-patcher/releases/download/"
+	latestReleaseURL   = "https://api.github.com/repos/Synthtrash/ebonhold-linux-patcher/releases/latest"
+	releasesBaseURL    = "https://github.com/Synthtrash/ebonhold-linux-patcher/releases/"
+	releaseDownloadPfx = "https://github.com/Synthtrash/ebonhold-linux-patcher/releases/download/"
 	maxReleaseBytes    = 256 << 10
 	maxReleaseNotes    = 2048
 )
+
+func hasReleaseURLPrefix(rawURL, prefix string) bool {
+	if requireHTTPS(rawURL) != nil {
+		return false
+	}
+	return len(rawURL) >= len(prefix) && strings.EqualFold(rawURL[:len(prefix)], prefix)
+}
 
 // ReleaseInfo describes a newer published launcher version and its matching archive.
 type ReleaseInfo struct {
@@ -89,7 +96,7 @@ func checkLatestRelease(ctx context.Context, client *http.Client, endpoint, curr
 		return ReleaseInfo{}, false
 	}
 	releaseURL := strings.TrimSpace(payload.HTMLURL)
-	if requireHTTPS(releaseURL) != nil || !strings.HasPrefix(releaseURL, releasesBaseURL) {
+	if !hasReleaseURLPrefix(releaseURL, releasesBaseURL) {
 		releaseURL = releasesBaseURL + "latest"
 	}
 	notes := strings.TrimSpace(payload.Body)
@@ -102,7 +109,7 @@ func checkLatestRelease(ctx context.Context, client *http.Client, endpoint, curr
 	var assetURL, shaURL, sigURL string
 	for _, asset := range payload.Assets {
 		dl := strings.TrimSpace(asset.BrowserDownloadURL)
-		if requireHTTPS(dl) != nil || !strings.HasPrefix(dl, releaseDownloadPfx) {
+		if !hasReleaseURLPrefix(dl, releaseDownloadPfx) {
 			continue
 		}
 		switch asset.Name {
