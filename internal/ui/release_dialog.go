@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
+	"strings"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -52,11 +54,11 @@ func (u *launcherUI) showLauncherUpdateDialog(info launcher.ReleaseInfo) {
 		flushText(headline),
 		flushText(current),
 	)
-	if info.Notes != "" {
-		notes := wrappedLabel(info.Notes)
-		notes.Importance = widget.LowImportance
-		scroll := container.NewVScroll(container.New(layout.NewCustomPaddedLayout(6, 6, 8, 8), notes))
-		scroll.SetMinSize(fyne.NewSize(0, 110))
+	if segments := releaseNotesSegments(info.Notes); len(segments) > 0 {
+		notes := widget.NewRichText(segments...)
+		notes.Wrapping = fyne.TextWrapWord
+		scroll := container.NewVScroll(container.New(layout.NewCustomPaddedLayout(8, 8, 10, 10), notes))
+		scroll.SetMinSize(fyne.NewSize(0, 140))
 		notesBG := canvas.NewRectangle(hexColor(colorRail))
 		notesBG.StrokeColor = hexColor(colorBorder)
 		notesBG.StrokeWidth = 1
@@ -180,11 +182,113 @@ func (u *launcherUI) showLauncherUpdateDialog(info launcher.ReleaseInfo) {
 	})
 	size := u.w.Canvas().Size()
 	height := float32(280)
-	if info.Notes != "" {
-		height = 390
+	if len(releaseNotesSegments(info.Notes)) > 0 {
+		height = 420
 	}
 	d.Resize(fyne.NewSize(min(540, size.Width-32), min(height, size.Height-32)))
 	d.Show()
+}
+
+var (
+	releaseVersionHeadingRe = regexp.MustCompile(`^#{1,2}\s+\[?v?\d+\.\d+\.\d+[^\]]*\]?(?:\([^)]*\))?(?:\s*\(\d{4}-\d{2}-\d{2}\))?\s*$`)
+	releaseCommitLinkRe     = regexp.MustCompile(`\s*\(\[[0-9a-fA-F]{7,40}\]\(https?://[^)]+\)\)\s*$`)
+	releaseMarkdownLinkRe   = regexp.MustCompile(`\[([^\]]+)\]\(https?://[^)]+\)`)
+)
+
+// releaseNotesSegments turns GitHub / semantic-release Markdown into clean
+// RichText segments, dropping the redundant top version compare heading and
+// trailing commit hash links.
+func releaseNotesSegments(raw string) []widget.RichTextSegment {
+	var segments []widget.RichTextSegment
+	bodyStyle := widget.RichTextStyle{ColorName: theme.ColorNamePlaceHolder}
+	strongStyle := widget.RichTextStyle{ColorName: theme.ColorNameForeground, TextStyle: fyne.TextStyle{Bold: true}}
+	codeStyle := widget.RichTextStyle{ColorName: theme.ColorNameForeground, TextStyle: fyne.TextStyle{Monospace: true}}
+
+	for line := range strings.SplitSeq(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || releaseVersionHeadingRe.MatchString(line) {
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			heading := strings.TrimSpace(strings.TrimLeft(line, "#"))
+			heading = strings.TrimSpace(releaseMarkdownLinkRe.ReplaceAllString(heading, "$1"))
+			if heading == "" {
+				continue
+			}
+			if len(segments) > 0 {
+				segments = append(segments, &widget.TextSegment{Text: "", Style: bodyStyle})
+			}
+			segments = append(segments, &widget.TextSegment{Text: heading, Style: strongStyle})
+			continue
+		}
+		prefix := ""
+		if rest, ok := strings.CutPrefix(line, "* "); ok {
+			prefix, line = "• ", strings.TrimSpace(rest)
+		} else if rest, ok := strings.CutPrefix(line, "- "); ok {
+			prefix, line = "• ", strings.TrimSpace(rest)
+		}
+		line = releaseCommitLinkRe.ReplaceAllString(line, "")
+		line = strings.TrimSpace(releaseMarkdownLinkRe.ReplaceAllString(line, "$1"))
+		if line == "" {
+			continue
+		}
+		segments = append(segments, parseInlineNoteSegments(prefix, line, bodyStyle, strongStyle, codeStyle)...)
+	}
+	return segments
+}
+
+func parseInlineNoteSegments(prefix, line string, bodyStyle, strongStyle, codeStyle widget.RichTextStyle) []widget.RichTextSegment {
+	var parts []*widget.TextSegment
+	appendText := func(text string, style widget.RichTextStyle) {
+		if text == "" {
+			return
+		}
+		style.Inline = true
+		parts = append(parts, &widget.TextSegment{Text: text, Style: style})
+	}
+	if prefix != "" {
+		appendText(prefix, bodyStyle)
+	}
+	for len(line) > 0 {
+		boldIdx := strings.Index(line, "**")
+		codeIdx := strings.IndexByte(line, '`')
+		switch {
+		case boldIdx >= 0 && (codeIdx < 0 || boldIdx < codeIdx):
+			rest := line[boldIdx+2:]
+			end := strings.Index(rest, "**")
+			if end < 0 {
+				appendText(line, bodyStyle)
+				line = ""
+				continue
+			}
+			appendText(line[:boldIdx], bodyStyle)
+			appendText(rest[:end], strongStyle)
+			line = rest[end+2:]
+		case codeIdx >= 0:
+			rest := line[codeIdx+1:]
+			end := strings.IndexByte(rest, '`')
+			if end < 0 {
+				appendText(line, bodyStyle)
+				line = ""
+				continue
+			}
+			appendText(line[:codeIdx], bodyStyle)
+			appendText(rest[:end], codeStyle)
+			line = rest[end+1:]
+		default:
+			appendText(line, bodyStyle)
+			line = ""
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	parts[len(parts)-1].Style.Inline = false
+	out := make([]widget.RichTextSegment, len(parts))
+	for i, seg := range parts {
+		out[i] = seg
+	}
+	return out
 }
 
 func (u *launcherUI) showReleaseBanner(info launcher.ReleaseInfo) {
