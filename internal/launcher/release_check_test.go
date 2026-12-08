@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -397,5 +398,125 @@ func TestSelfUpdateVerifiesSignatureSHA256RedirectsAndReplacesBinary(t *testing.
 	}
 	if len(entries) != 2 {
 		t.Fatalf("expected only binary and symlink in dir, got %d entries", len(entries))
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestCheckLatestReleaseToPublicSelfUpdateEndToEnd(t *testing.T) {
+	const (
+		version    = "v2.3.1"
+		assetName  = "ebonhold-launcher-linux-amd64-wayland.tar.gz"
+		binaryName = "ebonhold-launcher-linux-amd64-wayland"
+	)
+	newBinary := []byte("#!/bin/sh\necho " + version + "\n")
+	archive := makeTarGz(t, binaryName, newBinary)
+	sum := sha256.Sum256(archive)
+	digestHex := hex.EncodeToString(sum[:])
+	shaText := fmt.Sprintf("%s  %s\n", digestHex, assetName)
+
+	pubB64, privB64, err := GenerateReleaseKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	privKey, err := ParseReleasePrivateKey(privB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := ReleaseSigningPayload(version, assetName, digestHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigText := base64.StdEncoding.EncodeToString(ed25519.Sign(privKey, payload)) + "\n"
+
+	// Mirror GitHub's real response casing (capitalized owner "Synthtrash") and
+	// 302 redirect from github.com to release-assets.githubusercontent.com.
+	const dlBase = "https://github.com/Synthtrash/ebonhold-linux-patcher/releases/download/" + version + "/"
+	const cdnBase = "https://release-assets.githubusercontent.com/github-production-release-asset/"
+	releaseJSON := fmt.Sprintf(`{
+		"tag_name":%q,
+		"html_url":"https://github.com/Synthtrash/ebonhold-linux-patcher/releases/tag/%s",
+		"body":"Fixes and tests.",
+		"draft":false,
+		"prerelease":false,
+		"assets":[
+			{"name":%q,"browser_download_url":%q},
+			{"name":%q,"browser_download_url":%q},
+			{"name":%q,"browser_download_url":%q}
+		]
+	}`, version, version, assetName, dlBase+assetName, assetName+".sha256", dlBase+assetName+".sha256", assetName+".sig", dlBase+assetName+".sig")
+
+	prevKey := releasePublicKeyB64
+	prevClient := releaseHTTPBaseClient
+	releasePublicKeyB64 = pubB64
+	releaseHTTPBaseClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp := func(code int, body []byte, location string) *http.Response {
+				h := make(http.Header)
+				if location != "" {
+					h.Set("Location", location)
+				}
+				return &http.Response{
+					StatusCode:    code,
+					Header:        h,
+					Body:          io.NopCloser(bytes.NewReader(body)),
+					ContentLength: int64(len(body)),
+					Request:       r,
+				}
+			}
+			switch r.URL.String() {
+			case latestReleaseURL:
+				return resp(http.StatusOK, []byte(releaseJSON), ""), nil
+			case dlBase + assetName:
+				return resp(http.StatusFound, nil, cdnBase+assetName), nil
+			case dlBase + assetName + ".sha256":
+				return resp(http.StatusFound, nil, cdnBase+assetName+".sha256"), nil
+			case dlBase + assetName + ".sig":
+				return resp(http.StatusFound, nil, cdnBase+assetName+".sig"), nil
+			case cdnBase + assetName:
+				return resp(http.StatusOK, archive, ""), nil
+			case cdnBase + assetName + ".sha256":
+				return resp(http.StatusOK, []byte(shaText), ""), nil
+			case cdnBase + assetName + ".sig":
+				return resp(http.StatusOK, []byte(sigText), ""), nil
+			default:
+				return resp(http.StatusNotFound, []byte("unexpected URL: "+r.URL.String()), ""), nil
+			}
+		}),
+	}
+	t.Cleanup(func() {
+		releasePublicKeyB64 = prevKey
+		releaseHTTPBaseClient = prevClient
+	})
+
+	info, ok := CheckLatestRelease(context.Background(), "v2.3.0", true)
+	if !ok {
+		t.Fatal("CheckLatestRelease did not report newer release")
+	}
+	if info.AssetURL == "" || info.SHA256URL == "" || info.SigURL == "" {
+		t.Fatalf("CheckLatestRelease dropped signed assets: %+v", info)
+	}
+
+	dir := t.TempDir()
+	realExe := filepath.Join(dir, binaryName)
+	if err := os.WriteFile(realExe, []byte("old-binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	symlinkExe := filepath.Join(dir, "ebonhold-launcher")
+	if err := os.Symlink(realExe, symlinkExe); err != nil {
+		t.Fatal(err)
+	}
+
+	updatedPath, err := SelfUpdate(context.Background(), info, symlinkExe, nil)
+	if err != nil {
+		t.Fatalf("public SelfUpdate failed on CheckLatestRelease output: %v", err)
+	}
+	if updatedPath != realExe {
+		t.Fatalf("updatedPath = %q, want %q", updatedPath, realExe)
+	}
+	if got, err := os.ReadFile(realExe); err != nil || !bytes.Equal(got, newBinary) {
+		t.Fatalf("replaced binary = %q, %v", got, err)
 	}
 }

@@ -44,3 +44,16 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           REQUIRE_RELEASE_SIGNATURE: "1"
+
+      - name: Verify live self-update against published release
+        if: steps.semantic.outputs.new_release_published == 'true'
+        env:
+          EXPECTED_RELEASE_TAG: ${{ steps.semantic.outputs.new_release_git_tag }}
+        run: |
+          for attempt in 1 2 3; do
+            if go test -tags live_release_test -count=1 -v ./internal/launcher -run '^TestLiveGitHubReleaseSelfUpdate$'; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1

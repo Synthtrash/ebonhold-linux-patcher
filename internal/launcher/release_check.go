@@ -47,7 +47,7 @@ func ExpectedReleaseAssetName(wayland bool) string {
 // CheckLatestRelease checks GitHub Releases for a newer stable launcher build.
 // Dev and commit-stamped builds return false without making a network request.
 func CheckLatestRelease(ctx context.Context, currentVersion string, wayland bool) (ReleaseInfo, bool) {
-	return checkLatestRelease(ctx, releaseHTTPClient(&http.Client{}, ""), latestReleaseURL, currentVersion, wayland)
+	return checkLatestRelease(ctx, releaseHTTPClient(releaseHTTPBaseClient, ""), latestReleaseURL, currentVersion, wayland)
 }
 
 func checkLatestRelease(ctx context.Context, client *http.Client, endpoint, currentVersion string, wayland bool) (ReleaseInfo, bool) {

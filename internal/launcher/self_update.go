@@ -105,6 +105,8 @@ func releaseHTTPClient(base *http.Client, extraAllowedHost string) *http.Client 
 	return &client
 }
 
+var releaseHTTPBaseClient = &http.Client{}
+
 // SelfUpdate downloads the release archive, SHA-256 checksum, and Ed25519
 // signature, verifies both before extraction, and atomically replaces
 // executablePath using pinned directory descriptors.
@@ -118,7 +120,7 @@ func SelfUpdate(ctx context.Context, info ReleaseInfo, executablePath string, on
 		!hasReleaseURLPrefix(info.SigURL, releaseDownloadPfx) {
 		return "", errors.New("release download URL is not from the official repository")
 	}
-	return selfUpdate(ctx, &http.Client{}, pubKey, "", info, executablePath, onProgress)
+	return selfUpdate(ctx, releaseHTTPBaseClient, pubKey, "", info, executablePath, onProgress)
 }
 
 func selfUpdate(ctx context.Context, client *http.Client, pubKey ed25519.PublicKey, extraAllowedHost string, info ReleaseInfo, executablePath string, onProgress func(written, total int64)) (string, error) {
