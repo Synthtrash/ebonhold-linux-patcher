@@ -27,14 +27,10 @@ func (u *launcherUI) profileHintText(slug string) string {
 		otherSlug = launcher.DefaultGameSlug
 	}
 	otherRoot := u.prefs.RootForProfile(otherSlug)
-	info, hasInfo := u.prefs.DiscoveredGameInfo(slug)
 	u.mu.Unlock()
 	if slug != launcher.DefaultGameSlug && slug != launcher.PTRGameSlug {
 		if setupFolderMissing(activeRoot) {
 			return u.tr("Choose a separate %s folder or create a copy from Production in Setup.", u.profileShortName(slug))
-		}
-		if hasInfo && info.Realmlist != "" {
-			return u.tr("%s uses a separate folder · %s", u.profileShortName(slug), info.Realmlist)
 		}
 		return u.tr("Each game profile uses a separate folder.")
 	}

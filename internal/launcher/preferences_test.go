@@ -253,21 +253,21 @@ func TestExtraProfileStorageIsolationAndCopyOnWrite(t *testing.T) {
 func TestBottlesLaunchArgumentsRespectsOptInAutoLoginAndUserFlags(t *testing.T) {
 	info := DiscoveredGame{
 		Slug:      "roguelike-fresh-1",
-		Realmlist: "91.134.73.169",
+		Realmlist: "198.51.100.10",
 		RealmName: "Roguelite - Fresh I",
 	}
 	login := LoginCredentials{Username: "player", Password: "secret-password"}
 
 	// AutoLogin off: passes only realm flags, never credentials.
 	got := BottlesLaunchArguments(GameSettings{BottlesFlags: "-windowed"}, info, login)
-	want := []string{"-windowed", "-realmlist", "91.134.73.169", "-realmname", "Roguelite - Fresh I"}
+	want := []string{"-windowed", "-realmlist", "198.51.100.10", "-realmname", "Roguelite - Fresh I"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("AutoLogin=false args = %q, want %q", got, want)
 	}
 
 	// AutoLogin on: appends -login and -password.
 	got = BottlesLaunchArguments(GameSettings{AutoLogin: true}, info, login)
-	want = []string{"-realmlist", "91.134.73.169", "-realmname", "Roguelite - Fresh I", "-login", "player", "-password", "secret-password"}
+	want = []string{"-realmlist", "198.51.100.10", "-realmname", "Roguelite - Fresh I", "-login", "player", "-password", "secret-password"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("AutoLogin=true args = %q, want %q", got, want)
 	}

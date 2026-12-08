@@ -732,6 +732,20 @@ func TestCheckRealmsDiscoversNewGameSlugAndPersistsIsolatedProfile(t *testing.T)
 	}
 	folderEntry.SetText(fresh)
 
+	// Switching back to Home should not expose the raw realmlist host/IP.
+	tapButton(t, w.Content(), "Home")
+	driver.until(t, "profile hint hides realmlist", func() bool {
+		lbl, ok := findControl(w.Content(), func(l *widget.Label) bool {
+			return l.Text == "Each game profile uses a separate folder."
+		})
+		return ok && lbl != nil
+	})
+	if lbl, ok := findControl(w.Content(), func(l *widget.Label) bool {
+		return strings.Contains(l.Text, "fresh.example")
+	}); ok && lbl != nil {
+		t.Fatalf("unexpected realmlist exposed on Home: %q", lbl.Text)
+	}
+
 	loaded, err := prefsStore.Load()
 	if err != nil {
 		t.Fatal(err)
