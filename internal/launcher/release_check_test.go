@@ -49,14 +49,14 @@ func TestCheckLatestRelease(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"tag_name":"v2.2.0",
-			"html_url":"https://github.com/synthtrash/ebonhold-linux-patcher/releases/tag/v2.2.0",
+			"html_url":"https://github.com/Synthtrash/ebonhold-linux-patcher/releases/tag/v2.2.0",
 			"body":"Added visual upgrades and auto-update.",
 			"draft":false,
 			"prerelease":false,
 			"assets":[
-				{"name":"ebonhold-launcher-linux-amd64-wayland.tar.gz","browser_download_url":"https://github.com/synthtrash/ebonhold-linux-patcher/releases/download/v2.2.0/ebonhold-launcher-linux-amd64-wayland.tar.gz"},
-				{"name":"ebonhold-launcher-linux-amd64-wayland.tar.gz.sha256","browser_download_url":"https://github.com/synthtrash/ebonhold-linux-patcher/releases/download/v2.2.0/ebonhold-launcher-linux-amd64-wayland.tar.gz.sha256"},
-				{"name":"ebonhold-launcher-linux-amd64-wayland.tar.gz.sig","browser_download_url":"https://github.com/synthtrash/ebonhold-linux-patcher/releases/download/v2.2.0/ebonhold-launcher-linux-amd64-wayland.tar.gz.sig"}
+				{"name":"ebonhold-launcher-linux-amd64-wayland.tar.gz","browser_download_url":"https://github.com/Synthtrash/ebonhold-linux-patcher/releases/download/v2.2.0/ebonhold-launcher-linux-amd64-wayland.tar.gz"},
+				{"name":"ebonhold-launcher-linux-amd64-wayland.tar.gz.sha256","browser_download_url":"https://github.com/Synthtrash/ebonhold-linux-patcher/releases/download/v2.2.0/ebonhold-launcher-linux-amd64-wayland.tar.gz.sha256"},
+				{"name":"ebonhold-launcher-linux-amd64-wayland.tar.gz.sig","browser_download_url":"https://github.com/Synthtrash/ebonhold-linux-patcher/releases/download/v2.2.0/ebonhold-launcher-linux-amd64-wayland.tar.gz.sig"}
 			]
 		}`))
 	}))
@@ -66,7 +66,7 @@ func TestCheckLatestRelease(t *testing.T) {
 		t.Fatalf("dev build should skip check without HTTP calls: ok=%v calls=%d", ok, calls)
 	}
 	info, ok := checkLatestRelease(context.Background(), server.Client(), server.URL, "v2.1.0", true)
-	if !ok || info.Version != "v2.2.0" || info.AssetName != "ebonhold-launcher-linux-amd64-wayland.tar.gz" || info.AssetURL == "" || info.SHA256URL == "" || info.SigURL == "" {
+	if !ok || info.Version != "v2.2.0" || info.URL != "https://github.com/Synthtrash/ebonhold-linux-patcher/releases/tag/v2.2.0" || info.AssetName != "ebonhold-launcher-linux-amd64-wayland.tar.gz" || info.AssetURL == "" || info.SHA256URL == "" || info.SigURL == "" {
 		t.Fatalf("got (%+v, %v)", info, ok)
 	}
 	if _, ok := checkLatestRelease(context.Background(), server.Client(), server.URL, "v2.2.0", true); ok {
@@ -110,6 +110,29 @@ func TestCheckLatestReleaseSanitizesForeignURL(t *testing.T) {
 	info, ok := checkLatestRelease(context.Background(), server.Client(), server.URL, "v2.1.0", false)
 	if !ok || info.URL != releasesBaseURL+"latest" || info.AssetURL != "" || info.SHA256URL != "" || info.SigURL != "" {
 		t.Fatalf("expected sanitized URLs and rejected foreign assets, got (%+v, %v)", info, ok)
+	}
+}
+
+func TestHasReleaseURLPrefixCaseInsensitive(t *testing.T) {
+	valid := []string{
+		"https://github.com/Synthtrash/ebonhold-linux-patcher/releases/download/v2.3.1/ebonhold-launcher-linux-amd64-wayland.tar.gz",
+		"https://github.com/synthtrash/ebonhold-linux-patcher/releases/download/v2.3.1/ebonhold-launcher-linux-amd64-wayland.tar.gz",
+	}
+	for _, raw := range valid {
+		if !hasReleaseURLPrefix(raw, releaseDownloadPfx) {
+			t.Errorf("expected %q to match %q", raw, releaseDownloadPfx)
+		}
+	}
+	invalid := []string{
+		"http://github.com/Synthtrash/ebonhold-linux-patcher/releases/download/v2.3.1/a.tar.gz",
+		"https://user@github.com/Synthtrash/ebonhold-linux-patcher/releases/download/v2.3.1/a.tar.gz",
+		"https://github.com.evil.example/Synthtrash/ebonhold-linux-patcher/releases/download/v2.3.1/a.tar.gz",
+		"https://github.com/other/ebonhold-linux-patcher/releases/download/v2.3.1/a.tar.gz",
+	}
+	for _, raw := range invalid {
+		if hasReleaseURLPrefix(raw, releaseDownloadPfx) {
+			t.Errorf("expected %q to be rejected", raw)
+		}
 	}
 }
 

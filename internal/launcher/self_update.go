@@ -113,9 +113,9 @@ func SelfUpdate(ctx context.Context, info ReleaseInfo, executablePath string, on
 	if err != nil {
 		return "", errors.New("automatic updates are disabled because this build has no release signing key")
 	}
-	if !strings.HasPrefix(info.AssetURL, releaseDownloadPfx) ||
-		!strings.HasPrefix(info.SHA256URL, releaseDownloadPfx) ||
-		!strings.HasPrefix(info.SigURL, releaseDownloadPfx) {
+	if !hasReleaseURLPrefix(info.AssetURL, releaseDownloadPfx) ||
+		!hasReleaseURLPrefix(info.SHA256URL, releaseDownloadPfx) ||
+		!hasReleaseURLPrefix(info.SigURL, releaseDownloadPfx) {
 		return "", errors.New("release download URL is not from the official repository")
 	}
 	return selfUpdate(ctx, &http.Client{}, pubKey, "", info, executablePath, onProgress)
