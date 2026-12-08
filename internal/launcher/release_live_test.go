@@ -49,9 +49,13 @@ func TestLiveGitHubReleaseSelfUpdate(t *testing.T) {
 				t.Fatalf("updatedPath = %q, want %q", updatedPath, exePath)
 			}
 
-			out, err := exec.Command(updatedPath, "--version").CombinedOutput()
+			out, err := exec.Command(updatedPath, "--version").Output()
 			if err != nil {
-				t.Fatalf("updated binary --version failed: %v (%s)", err, out)
+				var stderr []byte
+				if exitErr, ok := err.(*exec.ExitError); ok {
+					stderr = exitErr.Stderr
+				}
+				t.Fatalf("updated binary --version failed: %v (%s)", err, stderr)
 			}
 			wantVersion := "ebonhold-launcher " + info.Version
 			if got := strings.TrimSpace(string(out)); got != wantVersion {
