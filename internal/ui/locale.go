@@ -536,7 +536,6 @@ var frenchText = map[string]string{
 	"Each game profile must use a separate client folder":                       "Chaque profil de jeu doit utiliser un dossier distinct.",
 	"Each game profile needs a different shortcut in this manager":              "Chaque profil de jeu nécessite un raccourci distinct dans cette application.",
 	"Choose a separate %s folder or create a copy from Production in Setup.":    "Dans « Configuration », choisissez un dossier distinct pour %s ou copiez les fichiers depuis Production.",
-	"%s uses a separate folder · %s":                                            "%s utilise un dossier distinct · %s",
 	"Create %s copy…":                                                           "Créer une copie %s…",
 	"Create %s copy":                                                            "Créer une copie %s",
 	"%s folder":                                                                 "Dossier %s",
