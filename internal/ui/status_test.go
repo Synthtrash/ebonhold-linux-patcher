@@ -987,3 +987,101 @@ esac
 		t.Fatalf("Fresh Realm Bottles launch missing shared auto-login credentials: %q", gotArgs)
 	}
 }
+
+func TestSettingsCopyAddonsAndCharacterToNewName(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const token = "copy-dialog-token"
+
+	prod, fresh := t.TempDir(), t.TempDir()
+	for _, folder := range []string{prod, fresh} {
+		if err := os.MkdirAll(filepath.Join(folder, "Data"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder, "Wow.exe"), []byte("exe"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder, ".updaterToken"), []byte(token), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for rel, content := range map[string]string{
+		"Interface/AddOns/WeakAuras/init.lua":                            "wa",
+		"WTF/Config.wtf":                                                 "SET gxWindow \"1\"\nSET realmName \"Rogue-Lite (Live)\"\n",
+		"WTF/Account/TRASHY/SavedVariables/WeakAuras.lua":                "wa-sv",
+		"WTF/Account/TRASHY/Rogue-Lite (Live)/MainChar/layout-local.txt": "layout-data",
+	} {
+		full := filepath.Join(prod, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store, err := launcher.NewPreferencesStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefs := launcher.Preferences{
+		ProductionRoot: prod,
+		GameSlug:       "roguelike-fresh-1",
+	}
+	prefs.SetRootForProfile("roguelike-fresh-1", fresh)
+	prefs.SetDiscoveredGames([]launcher.Game{
+		{Slug: launcher.DefaultGameSlug, NameSideBar: "Legacy", RealmName: "Rogue-Lite (Live)"},
+		{Slug: "roguelike-fresh-1", NameSideBar: "Fresh I", RealmName: "Roguelite - Fresh I"},
+	})
+	if err := store.Save(prefs); err != nil {
+		t.Fatal(err)
+	}
+
+	api := &windowTestAPI{statusTestAPI: statusTestAPI{token: token}}
+	base := test.NewTempApp(t)
+	driver := &queuedDriver{Driver: base.Driver(), tasks: make(chan func(), 16)}
+	fyne.SetCurrentApp(&queuedApp{App: base, driver: driver})
+	w := &testWindowWithClipboard{Window: test.NewTempWindow(t, nil), clipboard: test.NewClipboard()}
+	t.Cleanup(setupWindow(w, api, "launcher", store, prefs, nil, nil))
+	w.Show()
+
+	tapButton(t, w.Content(), "Settings")
+	settingsOverlay := w.Canvas().Overlays().Top()
+	tapButton(t, settingsOverlay, "Game")
+	tapButton(t, settingsOverlay, "Copy add-ons & settings…")
+
+	copyOverlay := w.Canvas().Overlays().Top()
+	charSelect, ok := findControl(copyOverlay, func(s *widget.Select) bool {
+		return len(s.Options) == 2 && s.Options[0] == "All characters (keep names)"
+	})
+	if !ok {
+		t.Fatal("source character selector not found in Copy dialog")
+	}
+	charSelect.SetSelected(charSelect.Options[1])
+
+	newNameEntry, ok := findControl(copyOverlay, func(e *widget.Entry) bool {
+		return e.PlaceHolder == "Leave blank to keep the same name"
+	})
+	if !ok {
+		t.Fatal("new character name entry not found")
+	}
+	newNameEntry.SetText("FreshMain")
+
+	tapButton(t, copyOverlay, "Copy")
+	driver.until(t, "copy completed summary", func() bool {
+		_, found := findControl(copyOverlay, func(l *widget.Label) bool {
+			return strings.HasPrefix(l.Text, "Copied ")
+		})
+		return found
+	})
+
+	if got, err := os.ReadFile(filepath.Join(fresh, "WTF", "Account", "TRASHY", "Roguelite - Fresh I", "FreshMain", "layout-local.txt")); err != nil || string(got) != "layout-data" {
+		t.Fatalf("copied character layout = %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(fresh, "WTF", "Config.wtf")); err != nil || !strings.Contains(string(got), `SET realmName "Roguelite - Fresh I"`) {
+		t.Fatalf("copied Config.wtf = %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(fresh, "Interface", "AddOns", "WeakAuras", "init.lua")); err != nil || string(got) != "wa" {
+		t.Fatalf("copied addon = %q, %v", got, err)
+	}
+}

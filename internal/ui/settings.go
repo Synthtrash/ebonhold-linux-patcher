@@ -13,7 +13,7 @@ import (
 	"github.com/synthtrash/ebonhold-linux-patcher/internal/launcher"
 )
 
-func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manager string, hasSavedLogin bool, game launcher.GameSettings, applyCVars func(string) (bool, error), addToApplications func() error, save func(launcher.GameSettings, string)) {
+func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manager string, hasSavedLogin bool, game launcher.GameSettings, applyCVars func(string) (bool, error), openProfileSync func(), addToApplications func() error, save func(launcher.GameSettings, string)) {
 	unchanged := tr("Leave unchanged")
 	gameLocales := map[string]string{"English": "enUS", "Français": "frFR", "Español": "esES", "Deutsch": "deDE"}
 	gameLanguage := widget.NewSelect([]string{unchanged, "English", "Français", "Español", "Deutsch"}, nil)
@@ -104,9 +104,18 @@ func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manage
 	gameOptions := container.New(layout.NewCustomPaddedVBoxLayout(10),
 		localePanel,
 		hdPanel,
-		flushText(gameNotice),
-		container.NewHBox(installationGuideLink(tr)),
 	)
+	if openProfileSync != nil {
+		copyBtn := widget.NewButton(tr("Copy add-ons & settings…"), openProfileSync)
+		copyHelp := wrappedLabel(tr("Copy add-ons, Config.wtf, and WTF character profiles from another client or to a new character."))
+		copyHelp.Importance = widget.LowImportance
+		gameOptions.Add(settingsSectionPanel(tr("COPY DATA"), container.New(layout.NewCustomPaddedVBoxLayout(6),
+			flushText(copyHelp),
+			container.NewHBox(copyBtn),
+		)))
+	}
+	gameOptions.Add(flushText(gameNotice))
+	gameOptions.Add(container.NewHBox(installationGuideLink(tr)))
 	pages := [...]fyne.CanvasObject{launch, gameOptions}
 	page := container.NewStack(pages[0])
 	body := container.NewVScroll(page)

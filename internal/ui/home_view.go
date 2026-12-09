@@ -383,7 +383,12 @@ func (u *launcherUI) onSettingsTapped() {
 	before := original.GameSettingsForProfile(profile)
 	addToApplications := func() error { return launcher.InstallApplicationShortcut(u.launcherPath, launcherMark) }
 	hasSavedLogin := u.hasSavedLoginFor(u.selectedRoot())
-	showSettings(u.w, u.tr, u.game.Selected, original.LauncherLanguage, original.LaunchTargetForProfile(profile).Manager, hasSavedLogin, before, u.cvarsFor(profile, u.selectedRoot()), addToApplications, func(settings launcher.GameSettings, language string) {
+	selectedRoot := u.selectedRoot()
+	var openProfileSync func()
+	if strings.TrimSpace(selectedRoot) != "" {
+		openProfileSync = func() { u.showProfileSyncDialog(profile, selectedRoot) }
+	}
+	showSettings(u.w, u.tr, u.game.Selected, original.LauncherLanguage, original.LaunchTargetForProfile(profile).Manager, hasSavedLogin, before, u.cvarsFor(profile, selectedRoot), openProfileSync, addToApplications, func(settings launcher.GameSettings, language string) {
 		u.mu.Lock()
 		u.prefs.SetGameSettingsForProfile(profile, settings)
 		u.prefs.LauncherLanguage = language
