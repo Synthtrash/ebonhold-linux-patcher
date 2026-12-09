@@ -13,7 +13,7 @@ import (
 	"github.com/synthtrash/ebonhold-linux-patcher/internal/launcher"
 )
 
-func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manager string, hasSavedLogin bool, game launcher.GameSettings, applyCVars func(string) (bool, error), openProfileSync func(), addToApplications func() error, save func(launcher.GameSettings, string)) {
+func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manager string, hasSavedLogin bool, game launcher.GameSettings, applyCVars func(string) (bool, error), openProfileSync func(), openDeleteClient func(closeSettings func()), addToApplications func() error, save func(launcher.GameSettings, string)) {
 	unchanged := tr("Leave unchanged")
 	gameLocales := map[string]string{"English": "enUS", "Français": "frFR", "Español": "esES", "Deutsch": "deDE"}
 	gameLanguage := widget.NewSelect([]string{unchanged, "English", "Français", "Español", "Deutsch"}, nil)
@@ -105,6 +105,7 @@ func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manage
 		localePanel,
 		hdPanel,
 	)
+	var d *dialog.ConfirmDialog
 	if openProfileSync != nil {
 		copyBtn := widget.NewButton(tr("Copy add-ons & settings…"), openProfileSync)
 		copyHelp := wrappedLabel(tr("Copy add-ons, Config.wtf, and WTF character profiles from another client or to a new character."))
@@ -112,6 +113,22 @@ func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manage
 		gameOptions.Add(settingsSectionPanel(tr("COPY DATA"), container.New(layout.NewCustomPaddedVBoxLayout(6),
 			flushText(copyHelp),
 			container.NewHBox(copyBtn),
+		)))
+	}
+	if openDeleteClient != nil {
+		deleteBtn := widget.NewButton(tr("Delete %s folder…", profileName), func() {
+			openDeleteClient(func() {
+				if d != nil {
+					d.Hide()
+				}
+			})
+		})
+		deleteBtn.Importance = widget.DangerImportance
+		deleteHelp := wrappedLabel(tr("Remove this profile's local game folder to free disk space. You can copy it again from Setup later."))
+		deleteHelp.Importance = widget.LowImportance
+		gameOptions.Add(settingsSectionPanel(tr("DISK SPACE"), container.New(layout.NewCustomPaddedVBoxLayout(6),
+			flushText(deleteHelp),
+			container.NewHBox(deleteBtn),
 		)))
 	}
 	gameOptions.Add(flushText(gameNotice))
@@ -145,7 +162,7 @@ func showSettings(w fyne.Window, tr translate, profileName, launcherLang, manage
 	languagePicker := container.NewHBox(widget.NewLabel(tr("Launcher language")), uiLanguage)
 	header := container.NewVBox(container.NewBorder(nil, nil, tabs, container.NewCenter(languagePicker)), widget.NewSeparator())
 	settings := container.NewBorder(header, nil, nil, nil, body)
-	d := dialog.NewCustomConfirm(tr("Settings · %s", profileName), tr("Save"), tr("Cancel"), settings, func(ok bool) {
+	d = dialog.NewCustomConfirm(tr("Settings · %s", profileName), tr("Save"), tr("Cancel"), settings, func(ok bool) {
 		if !ok {
 			return
 		}

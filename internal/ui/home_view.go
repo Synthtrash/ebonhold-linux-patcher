@@ -385,10 +385,12 @@ func (u *launcherUI) onSettingsTapped() {
 	hasSavedLogin := u.hasSavedLoginFor(u.selectedRoot())
 	selectedRoot := u.selectedRoot()
 	var openProfileSync func()
+	var openDeleteClient func(closeSettings func())
 	if strings.TrimSpace(selectedRoot) != "" {
 		openProfileSync = func() { u.showProfileSyncDialog(profile, selectedRoot) }
+		openDeleteClient = func(closeSettings func()) { u.showDeleteClientDialog(profile, selectedRoot, closeSettings) }
 	}
-	showSettings(u.w, u.tr, u.game.Selected, original.LauncherLanguage, original.LaunchTargetForProfile(profile).Manager, hasSavedLogin, before, u.cvarsFor(profile, selectedRoot), openProfileSync, addToApplications, func(settings launcher.GameSettings, language string) {
+	showSettings(u.w, u.tr, u.profileShortName(profile), original.LauncherLanguage, original.LaunchTargetForProfile(profile).Manager, hasSavedLogin, before, u.cvarsFor(profile, selectedRoot), openProfileSync, openDeleteClient, addToApplications, func(settings launcher.GameSettings, language string) {
 		u.mu.Lock()
 		u.prefs.SetGameSettingsForProfile(profile, settings)
 		u.prefs.LauncherLanguage = language
