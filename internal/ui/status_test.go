@@ -1085,3 +1085,91 @@ func TestSettingsCopyAddonsAndCharacterToNewName(t *testing.T) {
 		t.Fatalf("copied addon = %q, %v", got, err)
 	}
 }
+
+func TestSettingsDeletePTRClientFolderFreesSpaceAndPreservesProduction(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const token = "delete-ptr-token"
+
+	prod, ptr := t.TempDir(), t.TempDir()
+	for _, folder := range []string{prod, ptr} {
+		if err := os.MkdirAll(filepath.Join(folder, "Data"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder, "Wow.exe"), []byte("exe"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder, ".updaterToken"), []byte(token), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ptr, "Data", "patch.MPQ"), make([]byte, 4096), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := launcher.NewPreferencesStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefs := launcher.Preferences{
+		ProductionRoot: prod,
+		PTRRoot:        ptr,
+		GameSlug:       launcher.PTRGameSlug,
+	}
+	if err := store.Save(prefs); err != nil {
+		t.Fatal(err)
+	}
+
+	api := &windowTestAPI{statusTestAPI: statusTestAPI{token: token}}
+	base := test.NewTempApp(t)
+	driver := &queuedDriver{Driver: base.Driver(), tasks: make(chan func(), 16)}
+	fyne.SetCurrentApp(&queuedApp{App: base, driver: driver})
+	w := &testWindowWithClipboard{Window: test.NewTempWindow(t, nil), clipboard: test.NewClipboard()}
+	t.Cleanup(setupWindow(w, api, "launcher", store, prefs, nil, nil))
+	w.Show()
+
+	tapButton(t, w.Content(), "Settings")
+	settingsOverlay := w.Canvas().Overlays().Top()
+	tapButton(t, settingsOverlay, "Game")
+	tapButton(t, settingsOverlay, "Delete PTR folder…")
+
+	delOverlay := w.Canvas().Overlays().Top()
+	driver.until(t, "folder size calculated", func() bool {
+		_, found := findControl(delOverlay, func(l *widget.Label) bool {
+			return strings.HasPrefix(l.Text, "Disk space to free:")
+		})
+		return found
+	})
+
+	delBtn, ok := findControl(delOverlay, func(b *widget.Button) bool { return b.Text == "Delete folder" })
+	if !ok || !delBtn.Disabled() {
+		t.Fatalf("Delete folder button should be disabled before confirmation: ok=%v", ok)
+	}
+	confirm, ok := findControl(delOverlay, func(c *widget.Check) bool {
+		return c.Text == "I understand this permanently deletes the folder above"
+	})
+	if !ok {
+		t.Fatal("delete confirmation checkbox not found")
+	}
+	test.Tap(confirm)
+	if delBtn.Disabled() {
+		t.Fatal("Delete folder button remained disabled after checking confirmation")
+	}
+
+	test.Tap(delBtn)
+	driver.until(t, "PTR folder deleted", func() bool {
+		_, err := os.Lstat(ptr)
+		return os.IsNotExist(err)
+	})
+
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.PTRRoot != "" || loaded.ProductionRoot != prod {
+		t.Fatalf("preferences after PTR delete = %+v", loaded)
+	}
+	if _, err := os.Stat(filepath.Join(prod, "Wow.exe")); err != nil {
+		t.Fatalf("Production folder was affected: %v", err)
+	}
+}
