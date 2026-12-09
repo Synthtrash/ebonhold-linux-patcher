@@ -13,6 +13,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -195,4 +196,78 @@ func (h headerLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
 	objects[4].Resize(fyne.NewSquareSize(statusDotSize))
 	objects[4].Move(fyne.NewPos(haloLeft+(statusHaloSize-statusDotSize)/2, centerY-statusDotSize/2))
 	place(h.status, fyne.NewSize(textWidth+2*pad, h.status.MinSize().Height), textLeft-pad)
+	if len(objects) > 6 {
+		hitLeft := max(navX+nav.Width+headerGap, haloLeft-6)
+		hitHeight := max(h.status.MinSize().Height, float32(30))
+		objects[6].Resize(fyne.NewSize(max(0, size.Width-hitLeft+4), hitHeight))
+		objects[6].Move(fyne.NewPos(hitLeft, (size.Height-hitHeight)/2))
+	}
 }
+
+type statusTapTarget struct {
+	widget.BaseWidget
+	onTapped func()
+	hovered  bool
+}
+
+func newStatusTapTarget(onTapped func()) *statusTapTarget {
+	t := &statusTapTarget{onTapped: onTapped}
+	t.ExtendBaseWidget(t)
+	return t
+}
+
+func (t *statusTapTarget) Tapped(*fyne.PointEvent) {
+	if t.onTapped != nil {
+		t.onTapped()
+	}
+}
+
+func (t *statusTapTarget) MouseIn(*desktop.MouseEvent) {
+	t.hovered = true
+	t.Refresh()
+}
+
+func (t *statusTapTarget) MouseMoved(*desktop.MouseEvent) {}
+
+func (t *statusTapTarget) MouseOut() {
+	t.hovered = false
+	t.Refresh()
+}
+
+func (t *statusTapTarget) Cursor() desktop.Cursor {
+	return desktop.PointerCursor
+}
+
+func (t *statusTapTarget) CreateRenderer() fyne.WidgetRenderer {
+	bg := canvas.NewRectangle(color.Transparent)
+	bg.CornerRadius = 6
+	return &statusTapRenderer{target: t, bg: bg}
+}
+
+type statusTapRenderer struct {
+	target *statusTapTarget
+	bg     *canvas.Rectangle
+}
+
+func (r *statusTapRenderer) Layout(size fyne.Size) {
+	r.bg.Resize(size)
+}
+
+func (r *statusTapRenderer) MinSize() fyne.Size {
+	return fyne.NewSize(0, 0)
+}
+
+func (r *statusTapRenderer) Refresh() {
+	if r.target.hovered {
+		r.bg.FillColor = color.NRGBA{R: 145, G: 220, B: 255, A: 26}
+	} else {
+		r.bg.FillColor = color.Transparent
+	}
+	r.bg.Refresh()
+}
+
+func (r *statusTapRenderer) Objects() []fyne.CanvasObject {
+	return []fyne.CanvasObject{r.bg}
+}
+
+func (r *statusTapRenderer) Destroy() {}

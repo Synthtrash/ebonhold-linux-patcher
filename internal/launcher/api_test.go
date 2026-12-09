@@ -291,3 +291,49 @@ func TestHTTPAPIHeaderOverridesAndRetryAfterParsing(t *testing.T) {
 		t.Fatalf("parseRetryAfter(HTTP-date) = %v, want 12s", got)
 	}
 }
+
+func TestHTTPAPIRealmStatusParsesAndSanitizes(t *testing.T) {
+	body := `{"success":true,"data":{
+		"checkedAt":"2026-12-09T13:39:35.013Z",
+		"auth":{"state":"Online"},
+		"realms":[
+			{"name":"Rogue-Lite (PTR)","state":"staff"},
+			{"name":"Rogue-Lite (Live)","state":"OPEN"},
+			{"name":"Roguelite - Fresh I","state":"offline"},
+			{"name":"bad\nrealm","state":"open"}
+		]
+	}}`
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/server/realm-status" || r.Header.Get("Authorization") != "Bearer tok" {
+			t.Errorf("unexpected realm-status request: %s %s auth=%q", r.Method, r.URL.Path, r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body)
+	}))
+	defer server.Close()
+
+	api, err := NewHTTPAPI(server.URL, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := api.RealmStatus(context.Background(), "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs.Auth.State != "online" || rs.CheckedAt != "2026-12-09T13:39:35.013Z" || len(rs.Realms) != 3 {
+		t.Fatalf("RealmStatus() = %+v", rs)
+	}
+	live, ok := rs.RealmByName("rogue-lite (live)")
+	if !ok || live.State != "open" {
+		t.Fatalf("RealmByName(live) = %+v, %v", live, ok)
+	}
+	fresh, ok := rs.RealmByName("Roguelite - Fresh I")
+	if !ok || fresh.State != "offline" {
+		t.Fatalf("RealmByName(fresh) = %+v, %v", fresh, ok)
+	}
+
+	body = `{"success":false,"data":{}}`
+	if _, err := api.RealmStatus(context.Background(), "tok"); err == nil {
+		t.Fatal("RealmStatus() accepted success=false")
+	}
+}

@@ -41,6 +41,7 @@ type Preferences struct {
 	PTRSettings        GameSettings             `json:"ptr_settings,omitzero"`
 	ExtraProfiles      map[string]ProfileConfig `json:"extra_profiles,omitempty"`
 	DiscoveredGames    []DiscoveredGame         `json:"discovered_games,omitempty"`
+	AutoLogin          bool                     `json:"auto_login,omitempty"`
 	LauncherLanguage   string                   `json:"launcher_language,omitempty"`
 }
 
@@ -105,6 +106,9 @@ func (p *Preferences) UnmarshalJSON(data []byte) error {
 	}
 	if len(p.DiscoveredGames) > 0 {
 		p.DiscoveredGames = sanitizeDiscoveredGames(p.DiscoveredGames)
+	}
+	if p.SharedAutoLogin() {
+		p.SetAutoLogin(true)
 	}
 	return nil
 }
@@ -326,18 +330,50 @@ func (p Preferences) ValidateLaunchTargetForProfile(gameSlug string, target Laun
 	return nil
 }
 
-func (p Preferences) GameSettingsForProfile(gameSlug string) GameSettings {
-	switch normalizeGameSlug(gameSlug) {
-	case PTRGameSlug:
-		return p.PTRSettings
-	case DefaultGameSlug:
-		return p.ProductionSettings
-	default:
-		return p.ExtraProfiles[gameSlug].Settings
+// SharedAutoLogin reports whether Bottles WoW auto-login is enabled across clients.
+func (p Preferences) SharedAutoLogin() bool {
+	if p.AutoLogin || p.ProductionSettings.AutoLogin || p.PTRSettings.AutoLogin {
+		return true
+	}
+	for _, cfg := range p.ExtraProfiles {
+		if cfg.Settings.AutoLogin {
+			return true
+		}
+	}
+	return false
+}
+
+// SetAutoLogin sets Bottles WoW auto-login consistently across all configured profiles.
+func (p *Preferences) SetAutoLogin(enabled bool) {
+	p.AutoLogin = enabled
+	p.ProductionSettings.AutoLogin = enabled
+	p.PTRSettings.AutoLogin = enabled
+	if len(p.ExtraProfiles) > 0 {
+		cloned := make(map[string]ProfileConfig, len(p.ExtraProfiles))
+		for slug, cfg := range p.ExtraProfiles {
+			cfg.Settings.AutoLogin = enabled
+			cloned[slug] = cfg
+		}
+		p.ExtraProfiles = cloned
 	}
 }
 
+func (p Preferences) GameSettingsForProfile(gameSlug string) GameSettings {
+	var settings GameSettings
+	switch normalizeGameSlug(gameSlug) {
+	case PTRGameSlug:
+		settings = p.PTRSettings
+	case DefaultGameSlug:
+		settings = p.ProductionSettings
+	default:
+		settings = p.ExtraProfiles[gameSlug].Settings
+	}
+	settings.AutoLogin = p.SharedAutoLogin()
+	return settings
+}
+
 func (p *Preferences) SetGameSettingsForProfile(gameSlug string, settings GameSettings) {
+	autoLogin := settings.AutoLogin
 	switch normalizeGameSlug(gameSlug) {
 	case PTRGameSlug:
 		p.PTRSettings = settings
@@ -346,6 +382,7 @@ func (p *Preferences) SetGameSettingsForProfile(gameSlug string, settings GameSe
 	default:
 		p.updateExtraProfile(gameSlug, func(cfg *ProfileConfig) { cfg.Settings = settings })
 	}
+	p.SetAutoLogin(autoLogin)
 }
 
 func (p Preferences) ValidateRootForProfile(gameSlug, root string) error {

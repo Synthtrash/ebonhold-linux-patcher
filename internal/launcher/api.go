@@ -141,6 +141,35 @@ func (a *HTTPAPI) Status(ctx context.Context, token string) (ServerStatus, error
 	return response.Data, nil
 }
 
+func (a *HTTPAPI) RealmStatus(ctx context.Context, token string) (RealmStatus, error) {
+	var response struct {
+		Success bool        `json:"success"`
+		Data    RealmStatus `json:"data"`
+	}
+	if err := a.jsonRequest(ctx, http.MethodGet, "/api/server/realm-status", token, nil, 30*time.Second, false, &response); err != nil {
+		return RealmStatus{}, err
+	}
+	if !response.Success {
+		return RealmStatus{}, errors.New("realm status response is invalid")
+	}
+	clean := RealmStatus{
+		CheckedAt: sanitizeGameLabel(response.Data.CheckedAt),
+		Auth:      RealmEndpointState{State: strings.ToLower(sanitizeGameLabel(response.Data.Auth.State))},
+	}
+	if len(response.Data.Realms) > 0 {
+		clean.Realms = make([]RealmEntry, 0, len(response.Data.Realms))
+		for _, entry := range response.Data.Realms {
+			name := sanitizeGameLabel(entry.Name)
+			state := strings.ToLower(sanitizeGameLabel(entry.State))
+			if name == "" {
+				continue
+			}
+			clean.Realms = append(clean.Realms, RealmEntry{Name: name, State: state})
+		}
+	}
+	return clean, nil
+}
+
 func (a *HTTPAPI) Addons(ctx context.Context, token string) ([]Addon, error) {
 	var response struct {
 		Success bool    `json:"success"`

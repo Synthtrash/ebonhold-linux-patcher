@@ -282,3 +282,58 @@ func TestBottlesLaunchArgumentsRespectsOptInAutoLoginAndUserFlags(t *testing.T) 
 		t.Fatalf("custom flag override args = %q, want %q", got, want)
 	}
 }
+
+func TestSharedAutoLoginMigratesAndSyncsAcrossProfiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ebonhold-launcher", "config.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Legacy config where auto_login was only saved under production_settings.
+	legacyJSON := `{
+		"production_root": "/games/live",
+		"ptr_root": "/games/ptr",
+		"game_slug": "roguelike-fresh-1",
+		"production_settings": {"manage_hd": true, "auto_login": true},
+		"extra_profiles": {
+			"roguelike-fresh-1": {
+				"root": "/games/fresh",
+				"settings": {"language": "deDE", "skip_update_before_play": true}
+			}
+		}
+	}`
+	if err := os.WriteFile(path, []byte(legacyJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := &PreferencesStore{path: path}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, slug := range []string{DefaultGameSlug, PTRGameSlug, "roguelike-fresh-1"} {
+		if !loaded.GameSettingsForProfile(slug).AutoLogin {
+			t.Fatalf("expected migrated AutoLogin=true on profile %q", slug)
+		}
+	}
+
+	// Disabling AutoLogin from Fresh Realm disables it across every profile while keeping per-profile fields intact.
+	freshSettings := loaded.GameSettingsForProfile("roguelike-fresh-1")
+	freshSettings.AutoLogin = false
+	loaded.SetGameSettingsForProfile("roguelike-fresh-1", freshSettings)
+	if err := store.Save(loaded); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, slug := range []string{DefaultGameSlug, PTRGameSlug, "roguelike-fresh-1"} {
+		if reloaded.GameSettingsForProfile(slug).AutoLogin {
+			t.Fatalf("expected AutoLogin=false on profile %q after shared disable", slug)
+		}
+	}
+	if !reloaded.GameSettingsForProfile(DefaultGameSlug).ManageHD ||
+		reloaded.GameSettingsForProfile("roguelike-fresh-1").Language != "deDE" ||
+		reloaded.GameSettingsForProfile("roguelike-fresh-1").ShouldUpdateBeforePlay() {
+		t.Fatalf("per-profile settings were altered: %+v", reloaded)
+	}
+}

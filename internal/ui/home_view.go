@@ -337,7 +337,6 @@ func (u *launcherUI) onSignOutTapped() {
 		if !ok || u.gameActionBusy() {
 			return
 		}
-		profile := u.selectedGame()
 		u.signingIn = true
 		u.refreshSetup()
 		u.async(func(ctx context.Context) {
@@ -348,16 +347,16 @@ func (u *launcherUI) onSignOutTapped() {
 			u.post(func() {
 				u.signingIn = false
 				if err == nil {
-					u.mu.Lock()
-					current := u.prefs.GameSettingsForProfile(profile)
-					clearedAutoLogin := current.AutoLogin
-					if clearedAutoLogin {
-						current.AutoLogin = false
-						u.prefs.SetGameSettingsForProfile(profile, current)
-					}
-					u.mu.Unlock()
-					if clearedAutoLogin {
-						u.save()
+					if !u.hasSavedLoginFor(rootPath) {
+						u.mu.Lock()
+						clearedAutoLogin := u.prefs.SharedAutoLogin()
+						if clearedAutoLogin {
+							u.prefs.SetAutoLogin(false)
+						}
+						u.mu.Unlock()
+						if clearedAutoLogin {
+							u.save()
+						}
 					}
 				}
 				u.clientTargetChanged()
@@ -383,7 +382,7 @@ func (u *launcherUI) onSettingsTapped() {
 	u.mu.Unlock()
 	before := original.GameSettingsForProfile(profile)
 	addToApplications := func() error { return launcher.InstallApplicationShortcut(u.launcherPath, launcherMark) }
-	hasSavedLogin := (&launcher.CredentialStore{Root: u.selectedRoot()}).HasSavedLogin()
+	hasSavedLogin := u.hasSavedLoginFor(u.selectedRoot())
 	showSettings(u.w, u.tr, u.game.Selected, original.LauncherLanguage, original.LaunchTargetForProfile(profile).Manager, hasSavedLogin, before, u.cvarsFor(profile, u.selectedRoot()), addToApplications, func(settings launcher.GameSettings, language string) {
 		u.mu.Lock()
 		u.prefs.SetGameSettingsForProfile(profile, settings)
@@ -392,8 +391,7 @@ func (u *launcherUI) onSettingsTapped() {
 		u.mu.Unlock()
 		if !u.save() {
 			u.mu.Lock()
-			u.prefs.SetGameSettingsForProfile(profile, before)
-			u.prefs.LauncherLanguage = original.LauncherLanguage
+			u.prefs = original
 			u.mu.Unlock()
 			return
 		}
