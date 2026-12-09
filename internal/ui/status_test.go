@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -753,5 +754,236 @@ func TestUpdateShowsWhyAFileFailed(t *testing.T) {
 	copied := w.Clipboard().Content()
 	if !strings.HasPrefix(copied, "Launcher version: "+launcher.BuildVersion()+"\n\n") || !strings.Contains(copied, path+": request download link: HTTP 429") {
 		t.Fatalf("copied details missing build version or failure: %q", copied)
+	}
+}
+
+type realmStatusTestAPI struct {
+	windowTestAPI
+	mu          sync.Mutex
+	realmStatus launcher.RealmStatus
+}
+
+func (a *realmStatusTestAPI) RealmStatus(_ context.Context, token string) (launcher.RealmStatus, error) {
+	if token != a.token {
+		return launcher.RealmStatus{}, &launcher.HTTPError{StatusCode: 401}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.realmStatus, nil
+}
+
+func TestPerRealmHeaderStatusProfileSwitchAndDialog(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const token = "realm-status-token"
+	api := &realmStatusTestAPI{
+		windowTestAPI: windowTestAPI{statusTestAPI: statusTestAPI{token: token}},
+		realmStatus: launcher.RealmStatus{
+			CheckedAt: "2026-12-09T13:39:35.013Z",
+			Auth:      launcher.RealmEndpointState{State: "online"},
+			Realms: []launcher.RealmEntry{
+				{Name: "Rogue-Lite (PTR)", State: "staff"},
+				{Name: "Rogue-Lite (Live)", State: "open"},
+				{Name: "Roguelite - Fresh I", State: "offline"},
+			},
+		},
+	}
+
+	prod, fresh, ptr := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, dir := range []string{prod, fresh, ptr} {
+		if err := os.MkdirAll(filepath.Join(dir, "Data"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "Wow.exe"), []byte("exe"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".updaterToken"), []byte(token), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := launcher.NewPreferencesStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefs := launcher.Preferences{
+		GameSlug:       launcher.DefaultGameSlug,
+		ProductionRoot: prod,
+		PTRRoot:        ptr,
+	}
+	prefs.SetRootForProfile("roguelike-fresh-1", fresh)
+	prefs.SetDiscoveredGames([]launcher.Game{
+		{Slug: launcher.DefaultGameSlug, NameSideBar: "Legacy", RealmName: "Rogue-Lite (Live)"},
+		{Slug: "roguelike-fresh-1", NameSideBar: "Fresh I", RealmName: "Roguelite - Fresh I"},
+		{Slug: launcher.PTRGameSlug, NameSideBar: "PTR", RealmName: "Rogue-Lite (PTR)"},
+	})
+	if err := store.Save(prefs); err != nil {
+		t.Fatal(err)
+	}
+
+	base := test.NewTempApp(t)
+	driver := &queuedDriver{Driver: base.Driver(), tasks: make(chan func(), 16)}
+	fyne.SetCurrentApp(&queuedApp{App: base, driver: driver})
+	w := &testWindowWithClipboard{Window: test.NewTempWindow(t, nil), clipboard: test.NewClipboard()}
+	t.Cleanup(setupWindow(w, api, "launcher", store, prefs, nil, nil))
+	w.Show()
+
+	waitForHeader := func(want string) {
+		t.Helper()
+		driver.until(t, "header status "+want, func() bool {
+			_, found := findControl(w.Content(), func(l *widget.Label) bool { return l.Text == want })
+			return found
+		})
+	}
+	waitForHeader("Open to players · Legacy")
+
+	// Switching profiles updates the header immediately to that realm's state.
+	tapButton(t, w.Content(), "Fresh Realm")
+	waitForHeader("Offline · Fresh Realm")
+
+	tapButton(t, w.Content(), "PTR")
+	waitForHeader("Staff only · PTR")
+
+	// Clicking the header status opens the Server status breakdown dialog.
+	tapTarget, ok := findControl(w.Content(), func(*statusTapTarget) bool { return true })
+	if !ok {
+		t.Fatal("clickable header status target not found")
+	}
+	test.Tap(tapTarget)
+	overlay := w.Canvas().Overlays().Top()
+	for _, wantRow := range []string{"Login server", "Rogue-Lite (Live)", "Roguelite - Fresh I", "Rogue-Lite (PTR)"} {
+		if _, found := findControl(overlay, func(l *widget.Label) bool { return l.Text == wantRow }); !found {
+			t.Fatalf("Server status dialog missing row %q", wantRow)
+		}
+	}
+
+	// Refreshing when auth goes offline updates both the header and open dialog.
+	api.mu.Lock()
+	api.realmStatus.Auth.State = "offline"
+	api.mu.Unlock()
+	tapButton(t, overlay, "Refresh")
+	waitForHeader("Login server offline")
+	tapButton(t, overlay, "Close")
+}
+
+type staticPrompt struct {
+	creds launcher.LoginCredentials
+}
+
+func (p staticPrompt) PromptLogin(context.Context, bool) (launcher.LoginCredentials, error) {
+	return p.creds, nil
+}
+
+func TestSharedAutoLoginAcrossClientsUsesSavedCredentials(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const token = "shared-autologin-token"
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "launched")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("LAUNCH_TEST_MARKER", marker)
+	if err := os.WriteFile(filepath.Join(dir, "bottles-cli"), []byte(`#!/bin/sh
+set -eu
+case "$1" in
+--json) printf '%s\n' '{"Test bottle":{}}' ;;
+run) printf '%s\n' "$@" > "$LAUNCH_TEST_MARKER" ;;
+*) exit 1 ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	api := &signInTestAPI{windowTestAPI: &windowTestAPI{statusTestAPI: statusTestAPI{token: token}}}
+	prod, fresh := t.TempDir(), t.TempDir()
+	for _, folder := range []string{prod, fresh} {
+		if err := os.MkdirAll(filepath.Join(folder, "Data"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder, "Wow.exe"), []byte("exe"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(fresh, ".updaterToken"), []byte(token), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Save encrypted login ONLY in the Production folder (not Fresh Realm).
+	auth := &launcher.Authenticator{
+		API:   api,
+		Store: &launcher.CredentialStore{Root: prod},
+		Prompt: staticPrompt{creds: launcher.LoginCredentials{
+			Username:  "test-user",
+			Password:  "test-password",
+			Remember:  true,
+			AutoLogin: true,
+		}},
+	}
+	if _, _, err := auth.Authenticate(context.Background(), true); err != nil {
+		t.Fatalf("seed remembered login in Production: %v", err)
+	}
+
+	store, err := launcher.NewPreferencesStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefs := launcher.Preferences{
+		ProductionRoot:   prod,
+		ProductionLaunch: launcher.LaunchTarget{Manager: "bottles-native", ID: "Test bottle"},
+		GameSlug:         "roguelike-fresh-1",
+	}
+	prefs.SetRootForProfile("roguelike-fresh-1", fresh)
+	prefs.SetLaunchTargetForProfile("roguelike-fresh-1", launcher.LaunchTarget{Manager: "bottles-native", ID: "Test bottle"})
+	prefs.SetGameSettingsForProfile("roguelike-fresh-1", launcher.GameSettings{SkipUpdateBeforePlay: true})
+	prefs.SetAutoLogin(true)
+	prefs.SetDiscoveredGames([]launcher.Game{
+		{Slug: launcher.DefaultGameSlug, NameSideBar: "Legacy", Realmlist: "198.51.100.10", RealmName: "Rogue-Lite (Live)"},
+		{Slug: "roguelike-fresh-1", NameSideBar: "Fresh I", Realmlist: "198.51.100.10", RealmName: "Roguelite - Fresh I"},
+	})
+	if err := store.Save(prefs); err != nil {
+		t.Fatal(err)
+	}
+
+	base := test.NewTempApp(t)
+	driver := &queuedDriver{Driver: base.Driver(), tasks: make(chan func(), 16)}
+	fyne.SetCurrentApp(&queuedApp{App: base, driver: driver})
+	w := &testWindowWithClipboard{Window: test.NewTempWindow(t, nil), clipboard: test.NewClipboard()}
+	t.Cleanup(setupWindow(w, api, "launcher", store, prefs, nil, nil))
+	w.Show()
+
+	driver.until(t, "Play available on Fresh Realm", func() bool {
+		b, found := findControl(w.Content(), func(b *widget.Button) bool { return b.Text == "Play" })
+		return found && !b.Disabled()
+	})
+
+	// Settings on Fresh Realm should show Auto-login checked and NOT warn about a missing saved password.
+	tapButton(t, w.Content(), "Settings")
+	settingsOverlay := w.Canvas().Overlays().Top()
+	autoCheck, ok := findControl(settingsOverlay, func(c *widget.Check) bool { return c.Text == "Auto-login to WoW" })
+	if !ok || !autoCheck.Checked {
+		t.Fatalf("Auto-login checkbox not checked on Fresh Realm: ok=%v checked=%v", ok, ok && autoCheck.Checked)
+	}
+	if _, warned := findControl(settingsOverlay, func(l *widget.Label) bool {
+		return strings.Contains(l.Text, "No saved launcher password")
+	}); warned {
+		t.Fatal("Settings warned about missing password even though Legacy has a saved login")
+	}
+	tapButton(t, settingsOverlay, "Cancel")
+
+	// Launching Fresh Realm should reuse Legacy's saved login for -login / -password.
+	tapButton(t, w.Content(), "Play")
+	driver.until(t, "Bottles launch requested", func() bool {
+		_, found := findControl(w.Content(), func(l *widget.Label) bool {
+			return strings.HasPrefix(l.Text, "Launch requested from Bottles (native).")
+		})
+		return found
+	})
+	var gotArgs string
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if data, err := os.ReadFile(marker); err == nil {
+			gotArgs = string(data)
+			break
+		}
+	}
+	if !strings.Contains(gotArgs, "-login\ntest-user\n-password\ntest-password") {
+		t.Fatalf("Fresh Realm Bottles launch missing shared auto-login credentials: %q", gotArgs)
 	}
 }

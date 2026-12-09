@@ -38,6 +38,11 @@ type API interface {
 	Download(context.Context, string, io.Writer) error
 }
 
+// RealmStatusAPI is implemented by API clients that support per-realm status.
+type RealmStatusAPI interface {
+	RealmStatus(context.Context, string) (RealmStatus, error)
+}
+
 type Manifest struct {
 	Success bool         `json:"success"`
 	Data    ManifestData `json:"data"`
@@ -107,6 +112,35 @@ func (f *ManifestFile) UnmarshalJSON(data []byte) error {
 type ServerStatus struct {
 	Online     bool   `json:"online"`
 	ServerName string `json:"serverName"`
+}
+
+type RealmEndpointState struct {
+	State string `json:"state"`
+}
+
+type RealmEntry struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+type RealmStatus struct {
+	CheckedAt string             `json:"checkedAt"`
+	Auth      RealmEndpointState `json:"auth"`
+	Realms    []RealmEntry       `json:"realms"`
+}
+
+// RealmByName returns the status entry matching a discovered realm name.
+func (r RealmStatus) RealmByName(name string) (RealmEntry, bool) {
+	want := strings.TrimSpace(name)
+	if want == "" {
+		return RealmEntry{}, false
+	}
+	for _, entry := range r.Realms {
+		if strings.EqualFold(strings.TrimSpace(entry.Name), want) {
+			return entry, true
+		}
+	}
+	return RealmEntry{}, false
 }
 
 type Addon struct {

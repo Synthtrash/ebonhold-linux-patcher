@@ -213,6 +213,31 @@ func queryServerStatus(ctx context.Context, api launcher.API, root string) (laun
 	return status, true, err
 }
 
+func queryRealmOrServerStatus(ctx context.Context, api launcher.API, root string) (*launcher.RealmStatus, launcher.ServerStatus, bool, error) {
+	token, err := (&launcher.CredentialStore{Root: root}).Token()
+	if err != nil {
+		return nil, launcher.ServerStatus{}, false, err
+	}
+	if token == "" {
+		return nil, launcher.ServerStatus{}, false, errors.New("no cached sign-in")
+	}
+	var httpErr *launcher.HTTPError
+	if realmAPI, ok := api.(launcher.RealmStatusAPI); ok {
+		rs, realmErr := realmAPI.RealmStatus(ctx, token)
+		if realmErr == nil {
+			return &rs, launcher.ServerStatus{}, true, nil
+		}
+		if errors.As(realmErr, &httpErr) && (httpErr.StatusCode == 401 || httpErr.StatusCode == 403) {
+			return nil, launcher.ServerStatus{}, false, realmErr
+		}
+	}
+	status, err := api.Status(ctx, token)
+	if errors.As(err, &httpErr) && (httpErr.StatusCode == 401 || httpErr.StatusCode == 403) {
+		return nil, launcher.ServerStatus{}, false, err
+	}
+	return nil, status, true, err
+}
+
 func setEnabled(control fyne.Disableable, enabled bool) {
 	if enabled {
 		control.Enable()
@@ -360,11 +385,15 @@ type launcherUI struct {
 	statusRow        *fyne.Container
 	profileHint      *widget.Label
 	setupNotice      *widget.Label
-	serverStatus     *widget.Label
-	serverStatusDot  *canvas.Circle
-	serverStatusHalo *canvas.Circle
-	serverStatusRule *canvas.Rectangle
-	header           *fyne.Container
+	serverStatus        *widget.Label
+	serverStatusDot     *canvas.Circle
+	serverStatusHalo    *canvas.Circle
+	serverStatusRule    *canvas.Rectangle
+	serverStatusTap     *statusTapTarget
+	lastRealmStatus     *launcher.RealmStatus
+	lastServerStatus    *launcher.ServerStatus
+	statusDialogRefresh func()
+	header              *fyne.Container
 	content         *fyne.Container
 	screenStack     *fyne.Container
 	screenViews     map[string]fyne.CanvasObject
@@ -607,11 +636,12 @@ func (u *launcherUI) initSharedControls(notice string) {
 	u.status.Importance = widget.LowImportance
 	u.statusRow = flushText(u.status)
 
-	u.serverStatus = widget.NewLabel(u.tr("Checking shared server status…"))
+	u.serverStatus = widget.NewLabel(u.tr("Checking server status…"))
 	u.serverStatus.Truncation = fyne.TextTruncateEllipsis
 	u.serverStatusDot = canvas.NewCircle(hexColor(colorAmber))
 	u.serverStatusHalo = canvas.NewCircle(statusHaloColor(hexColor(colorAmber)))
 	u.serverStatusRule = canvas.NewRectangle(color.NRGBA{R: 48, G: 74, B: 99, A: 170})
+	u.serverStatusTap = newStatusTapTarget(u.showServerStatusDialog)
 
 	u.root.OnChanged = u.onRootChanged
 	u.game.OnChanged = u.onGameChanged
@@ -659,7 +689,7 @@ func (u *launcherUI) buildTopBar(screenInset float32) fyne.CanvasObject {
 	)
 	// Balance the underline and its gap so the tab labels share the header's centerline.
 	nav := container.New(layout.NewCustomPaddedLayout(underlineHeight+theme.Padding(), 0, 0, 0), navigation)
-	u.header = container.New(headerLayout{status: u.serverStatus, brandWidth: brandWidth}, brand, nav, u.serverStatusRule, u.serverStatusHalo, u.serverStatusDot, u.serverStatus)
+	u.header = container.New(headerLayout{status: u.serverStatus, brandWidth: brandWidth}, brand, nav, u.serverStatusRule, u.serverStatusHalo, u.serverStatusDot, u.serverStatus, u.serverStatusTap)
 	bar := container.New(layout.NewCustomPaddedLayout(8, 8, screenInset, screenInset), u.header)
 	rule := canvas.NewRectangle(hexColor(colorBorder))
 	rule.SetMinSize(fyne.NewSize(1, 1))
@@ -914,6 +944,12 @@ func (u *launcherUI) applyDiscoveredGames(games []launcher.Game) int {
 	if changed {
 		u.save()
 		u.syncProfileControls()
+		if u.lastRealmStatus != nil {
+			u.renderHeaderServerStatus()
+		}
+		if u.statusDialogRefresh != nil {
+			u.statusDialogRefresh()
+		}
 	}
 	return added
 }
@@ -1064,6 +1100,9 @@ func (u *launcherUI) onGameChanged(s string) {
 	if u.profileHint != nil {
 		u.profileHint.SetText(u.profileHintText(newSlug))
 	}
+	if changed && u.lastRealmStatus != nil {
+		u.renderHeaderServerStatus()
+	}
 	u.save()
 	if changed {
 		u.clientTargetChanged()
@@ -1101,6 +1140,51 @@ func (u *launcherUI) switchScreen(name string) {
 		}
 		indicator.Refresh()
 	}
+}
+
+func (u *launcherUI) candidateCredentialRoots(primaryRoot string) []string {
+	u.mu.Lock()
+	prefs := u.prefs
+	u.mu.Unlock()
+	var roots []string
+	seen := make(map[string]bool)
+	add := func(r string) {
+		trimmed := strings.TrimSpace(r)
+		if trimmed == "" {
+			return
+		}
+		if abs, err := filepath.Abs(trimmed); err == nil {
+			trimmed = abs
+		}
+		if seen[trimmed] {
+			return
+		}
+		seen[trimmed] = true
+		roots = append(roots, trimmed)
+	}
+	add(primaryRoot)
+	for _, slug := range prefs.ProfileSlugs() {
+		add(prefs.RootForProfile(slug))
+	}
+	return roots
+}
+
+func (u *launcherUI) savedLoginFor(primaryRoot string) (launcher.LoginCredentials, bool) {
+	for _, root := range u.candidateCredentialRoots(primaryRoot) {
+		if saved, err := (&launcher.CredentialStore{Root: root}).SavedLogin(); err == nil && saved.Username != "" && saved.Password != "" {
+			return saved, true
+		}
+	}
+	return launcher.LoginCredentials{}, false
+}
+
+func (u *launcherUI) hasSavedLoginFor(primaryRoot string) bool {
+	for _, root := range u.candidateCredentialRoots(primaryRoot) {
+		if (&launcher.CredentialStore{Root: root}).HasSavedLogin() {
+			return true
+		}
+	}
+	return false
 }
 
 func (u *launcherUI) newAuthenticator(profile, root string, readOnly bool) *launcher.Authenticator {
@@ -1239,7 +1323,12 @@ func (u *launcherUI) refreshServerStatus() {
 func (u *launcherUI) checkServerStatus(showChecking bool) {
 	rootPath, err := u.clientRoot()
 	if err != nil {
+		u.lastRealmStatus = nil
+		u.lastServerStatus = nil
 		u.setServerStatus(u.tr("Server status unknown"), hexColor(colorAmber))
+		if u.statusDialogRefresh != nil {
+			u.statusDialogRefresh()
+		}
 		return
 	}
 	u.mu.Lock()
@@ -1251,11 +1340,11 @@ func (u *launcherUI) checkServerStatus(showChecking bool) {
 	target := u.statusTarget
 	profile := u.prefs.GameSlug
 	u.mu.Unlock()
-	if showChecking || !u.sessionChecked {
-		u.setServerStatus(u.tr("Checking shared server status…"), hexColor(colorAmber))
+	if u.lastRealmStatus == nil && (showChecking || !u.sessionChecked) {
+		u.setServerStatus(u.tr("Checking server status…"), hexColor(colorAmber))
 	}
 	go func() {
-		server, authenticated, err := queryServerStatus(u.windowCtx, u.api, rootPath)
+		realm, server, authenticated, err := queryRealmOrServerStatus(u.windowCtx, u.api, rootPath)
 		if u.windowCtx.Err() != nil {
 			return
 		}
@@ -1274,13 +1363,26 @@ func (u *launcherUI) checkServerStatus(showChecking bool) {
 				}
 				switch {
 				case err != nil && !authenticated:
+					u.lastRealmStatus = nil
+					u.lastServerStatus = nil
 					u.setServerStatus(u.tr("Server · sign in"), hexColor(colorAmber))
 				case err != nil:
+					u.lastRealmStatus = nil
+					u.lastServerStatus = nil
 					u.setServerStatus(u.tr("Server status unavailable"), hexColor(colorAmber))
-				case server.Online:
-					u.setServerStatus(u.tr("Shared server online · ")+server.ServerName, hexColor(colorGreen))
+				case realm != nil:
+					rs := *realm
+					u.lastRealmStatus = &rs
+					u.lastServerStatus = nil
+					u.renderHeaderServerStatus()
 				default:
-					u.setServerStatus(u.tr("Shared server offline · ")+server.ServerName, hexColor(colorRed))
+					ss := server
+					u.lastRealmStatus = nil
+					u.lastServerStatus = &ss
+					u.renderHeaderServerStatus()
+				}
+				if u.statusDialogRefresh != nil {
+					u.statusDialogRefresh()
 				}
 			} else {
 				u.refreshServerStatus()
@@ -1461,7 +1563,7 @@ func (u *launcherUI) launchGame(testOnly bool) {
 			u.mu.Unlock()
 			var login launcher.LoginCredentials
 			if currentSettings.AutoLogin {
-				if saved, err := (&launcher.CredentialStore{Root: rootPath}).SavedLogin(); err == nil {
+				if saved, ok := u.savedLoginFor(rootPath); ok {
 					login = saved
 					if login.Password != "" {
 						secrets = append(secrets, login.Password)
