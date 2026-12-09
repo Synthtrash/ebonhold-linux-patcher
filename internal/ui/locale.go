@@ -564,7 +564,6 @@ var frenchText = map[string]string{
 	"Login server online":                                                       "Serveur de connexion en ligne",
 	"Login server offline":                                                      "Serveur de connexion hors ligne",
 	"Online":                                                                    "En ligne",
-	"Open to players":                                                           "Ouvert aux joueurs",
 	"Staff only":                                                                "Équipe uniquement",
 	"Offline":                                                                   "Hors ligne",
 	"%s · %s":                                                                   "%s · %s",

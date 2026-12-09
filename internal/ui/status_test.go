@@ -834,7 +834,7 @@ func TestPerRealmHeaderStatusProfileSwitchAndDialog(t *testing.T) {
 			return found
 		})
 	}
-	waitForHeader("Open to players · Legacy")
+	waitForHeader("Online · Legacy")
 
 	// Switching profiles updates the header immediately to that realm's state.
 	tapButton(t, w.Content(), "Fresh Realm")

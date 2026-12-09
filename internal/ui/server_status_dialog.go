@@ -34,10 +34,8 @@ func (u *launcherUI) expectedRealmName(profile string) string {
 
 func realmStateVisual(tr translate, state string) (label string, tint color.Color) {
 	switch strings.ToLower(strings.TrimSpace(state)) {
-	case "online":
+	case "online", "open":
 		return tr("Online"), hexColor(colorGreen)
-	case "open":
-		return tr("Open to players"), hexColor(colorGreen)
 	case "staff":
 		return tr("Staff only"), hexColor(colorAmber)
 	case "offline":
