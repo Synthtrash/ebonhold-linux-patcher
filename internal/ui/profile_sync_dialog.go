@@ -105,7 +105,9 @@ func (u *launcherUI) showProfileSyncDialog(destSlug, destRoot string) {
 
 	sourceCharSelect := widget.NewSelect([]string{noCharsOption}, nil)
 	targetRealmEntry := widget.NewEntry()
-	targetRealmEntry.SetText(u.expectedRealmName(destSlug))
+	if destSlug != "" && destSlug != launcher.DefaultGameSlug {
+		targetRealmEntry.SetText(u.expectedRealmName(destSlug))
+	}
 	targetRealmEntry.SetPlaceHolder(u.tr("Leave blank to keep source realm"))
 	targetCharEntry := widget.NewEntry()
 	targetCharEntry.SetPlaceHolder(u.tr("Leave blank to keep the same name"))

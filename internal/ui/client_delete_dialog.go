@@ -18,16 +18,7 @@ func (u *launcherUI) protectedRootsExcept(profile string) []string {
 	u.mu.Lock()
 	prefs := u.prefs
 	u.mu.Unlock()
-	var roots []string
-	for _, slug := range prefs.ProfileSlugs() {
-		if slug == profile {
-			continue
-		}
-		if r := strings.TrimSpace(prefs.RootForProfile(slug)); r != "" {
-			roots = append(roots, r)
-		}
-	}
-	return roots
+	return prefs.ProtectedRootsExcept(profile)
 }
 
 func (u *launcherUI) showDeleteClientDialog(profile, root string, onDeleted func()) {

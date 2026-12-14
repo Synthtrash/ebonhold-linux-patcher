@@ -213,7 +213,7 @@ func BottlesLaunchArguments(settings GameSettings, info DiscoveredGame, login Lo
 	if realm := sanitizeGameLabel(info.Realmlist); realm != "" && !hasFlag("-realmlist") {
 		args = append(args, "-realmlist", realm)
 	}
-	if name := sanitizeGameLabel(info.RealmName); name != "" && !hasFlag("-realmname") {
+	if name := sanitizeGameLabel(info.RealmName); name != "" && info.Slug != DefaultGameSlug && !hasFlag("-realmname") {
 		args = append(args, "-realmname", name)
 	}
 	if settings.AutoLogin && login.Username != "" && login.Password != "" && !hasFlag("-login") && !hasFlag("-password") {

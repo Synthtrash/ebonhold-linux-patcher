@@ -789,8 +789,8 @@ func TestPerRealmHeaderStatusProfileSwitchAndDialog(t *testing.T) {
 		},
 	}
 
-	prod, fresh, ptr := t.TempDir(), t.TempDir(), t.TempDir()
-	for _, dir := range []string{prod, fresh, ptr} {
+	prod, ptr := t.TempDir(), t.TempDir()
+	for _, dir := range []string{prod, ptr} {
 		if err := os.MkdirAll(filepath.Join(dir, "Data"), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -810,10 +810,9 @@ func TestPerRealmHeaderStatusProfileSwitchAndDialog(t *testing.T) {
 		ProductionRoot: prod,
 		PTRRoot:        ptr,
 	}
-	prefs.SetRootForProfile("roguelike-fresh-1", fresh)
 	prefs.SetDiscoveredGames([]launcher.Game{
 		{Slug: launcher.DefaultGameSlug, NameSideBar: "Legacy", RealmName: "Rogue-Lite (Live)"},
-		{Slug: "roguelike-fresh-1", NameSideBar: "Fresh I", RealmName: "Roguelite - Fresh I"},
+		{Slug: "roguelike-fresh-1", NameSideBar: "Fresh I", RealmName: "Roguelite - Fresh I", FileSourceSlug: launcher.DefaultGameSlug},
 		{Slug: launcher.PTRGameSlug, NameSideBar: "PTR", RealmName: "Rogue-Lite (PTR)"},
 	})
 	if err := store.Save(prefs); err != nil {
@@ -834,14 +833,15 @@ func TestPerRealmHeaderStatusProfileSwitchAndDialog(t *testing.T) {
 			return found
 		})
 	}
-	waitForHeader("Online · Legacy")
+	// Production aggregates both live realms (Live open + Fresh offline -> 1/2 online).
+	waitForHeader("1/2 online · Production")
 
-	// Switching profiles updates the header immediately to that realm's state.
-	tapButton(t, w.Content(), "Fresh Realm")
-	waitForHeader("Offline · Fresh Realm")
-
+	// Switching to PTR shows PTR's exact realm state.
 	tapButton(t, w.Content(), "PTR")
 	waitForHeader("Staff only · PTR")
+
+	tapButton(t, w.Content(), "Production")
+	waitForHeader("1/2 online · Production")
 
 	// Clicking the header status opens the Server status breakdown dialog.
 	tapTarget, ok := findControl(w.Content(), func(*statusTapTarget) bool { return true })
@@ -855,6 +855,13 @@ func TestPerRealmHeaderStatusProfileSwitchAndDialog(t *testing.T) {
 			t.Fatalf("Server status dialog missing row %q", wantRow)
 		}
 	}
+
+	// When both live realms are open, Production shows Online.
+	api.mu.Lock()
+	api.realmStatus.Realms[2].State = "open"
+	api.mu.Unlock()
+	tapButton(t, overlay, "Refresh")
+	waitForHeader("Online · Production")
 
 	// Refreshing when auth goes offline updates both the header and open dialog.
 	api.mu.Lock()
@@ -893,8 +900,8 @@ esac
 	}
 
 	api := &signInTestAPI{windowTestAPI: &windowTestAPI{statusTestAPI: statusTestAPI{token: token}}}
-	prod, fresh := t.TempDir(), t.TempDir()
-	for _, folder := range []string{prod, fresh} {
+	prod, ptr := t.TempDir(), t.TempDir()
+	for _, folder := range []string{prod, ptr} {
 		if err := os.MkdirAll(filepath.Join(folder, "Data"), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -902,11 +909,11 @@ esac
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(fresh, ".updaterToken"), []byte(token), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(ptr, ".updaterToken"), []byte(token), 0600); err != nil {
 		t.Fatal(err)
 	}
 
-	// Save encrypted login ONLY in the Production folder (not Fresh Realm).
+	// Save encrypted login ONLY in the Production folder (not PTR).
 	auth := &launcher.Authenticator{
 		API:   api,
 		Store: &launcher.CredentialStore{Root: prod},
@@ -927,16 +934,16 @@ esac
 	}
 	prefs := launcher.Preferences{
 		ProductionRoot:   prod,
+		PTRRoot:          ptr,
 		ProductionLaunch: launcher.LaunchTarget{Manager: "bottles-native", ID: "Test bottle"},
-		GameSlug:         "roguelike-fresh-1",
+		PTRLaunch:        launcher.LaunchTarget{Manager: "bottles-native", ID: "Test bottle"},
+		PTRSettings:      launcher.GameSettings{SkipUpdateBeforePlay: true},
+		GameSlug:         launcher.PTRGameSlug,
 	}
-	prefs.SetRootForProfile("roguelike-fresh-1", fresh)
-	prefs.SetLaunchTargetForProfile("roguelike-fresh-1", launcher.LaunchTarget{Manager: "bottles-native", ID: "Test bottle"})
-	prefs.SetGameSettingsForProfile("roguelike-fresh-1", launcher.GameSettings{SkipUpdateBeforePlay: true})
 	prefs.SetAutoLogin(true)
 	prefs.SetDiscoveredGames([]launcher.Game{
-		{Slug: launcher.DefaultGameSlug, NameSideBar: "Legacy", Realmlist: "198.51.100.10", RealmName: "Rogue-Lite (Live)"},
-		{Slug: "roguelike-fresh-1", NameSideBar: "Fresh I", Realmlist: "198.51.100.10", RealmName: "Roguelite - Fresh I"},
+		{Slug: launcher.DefaultGameSlug, NameSideBar: "Production", Realmlist: "198.51.100.10", RealmName: "Rogue-Lite (Live)"},
+		{Slug: launcher.PTRGameSlug, NameSideBar: "PTR", Realmlist: "198.51.100.10", RealmName: "Rogue-Lite (PTR)"},
 	})
 	if err := store.Save(prefs); err != nil {
 		t.Fatal(err)
@@ -949,26 +956,26 @@ esac
 	t.Cleanup(setupWindow(w, api, "launcher", store, prefs, nil, nil))
 	w.Show()
 
-	driver.until(t, "Play available on Fresh Realm", func() bool {
+	driver.until(t, "Play available on PTR", func() bool {
 		b, found := findControl(w.Content(), func(b *widget.Button) bool { return b.Text == "Play" })
 		return found && !b.Disabled()
 	})
 
-	// Settings on Fresh Realm should show Auto-login checked and NOT warn about a missing saved password.
+	// Settings on PTR should show Auto-login checked and NOT warn about a missing saved password.
 	tapButton(t, w.Content(), "Settings")
 	settingsOverlay := w.Canvas().Overlays().Top()
 	autoCheck, ok := findControl(settingsOverlay, func(c *widget.Check) bool { return c.Text == "Auto-login to WoW" })
 	if !ok || !autoCheck.Checked {
-		t.Fatalf("Auto-login checkbox not checked on Fresh Realm: ok=%v checked=%v", ok, ok && autoCheck.Checked)
+		t.Fatalf("Auto-login checkbox not checked on PTR: ok=%v checked=%v", ok, ok && autoCheck.Checked)
 	}
 	if _, warned := findControl(settingsOverlay, func(l *widget.Label) bool {
 		return strings.Contains(l.Text, "No saved launcher password")
 	}); warned {
-		t.Fatal("Settings warned about missing password even though Legacy has a saved login")
+		t.Fatal("Settings warned about missing password even though Production has a saved login")
 	}
 	tapButton(t, settingsOverlay, "Cancel")
 
-	// Launching Fresh Realm should reuse Legacy's saved login for -login / -password.
+	// Launching PTR should reuse Production's saved login for -login / -password.
 	tapButton(t, w.Content(), "Play")
 	driver.until(t, "Bottles launch requested", func() bool {
 		_, found := findControl(w.Content(), func(l *widget.Label) bool {
@@ -984,7 +991,7 @@ esac
 		}
 	}
 	if !strings.Contains(gotArgs, "-login\ntest-user\n-password\ntest-password") {
-		t.Fatalf("Fresh Realm Bottles launch missing shared auto-login credentials: %q", gotArgs)
+		t.Fatalf("PTR Bottles launch missing shared auto-login credentials: %q", gotArgs)
 	}
 }
 
@@ -993,8 +1000,8 @@ func TestSettingsCopyAddonsAndCharacterToNewName(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	const token = "copy-dialog-token"
 
-	prod, fresh := t.TempDir(), t.TempDir()
-	for _, folder := range []string{prod, fresh} {
+	prod, ptr := t.TempDir(), t.TempDir()
+	for _, folder := range []string{prod, ptr} {
 		if err := os.MkdirAll(filepath.Join(folder, "Data"), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -1026,12 +1033,12 @@ func TestSettingsCopyAddonsAndCharacterToNewName(t *testing.T) {
 	}
 	prefs := launcher.Preferences{
 		ProductionRoot: prod,
-		GameSlug:       "roguelike-fresh-1",
+		PTRRoot:        ptr,
+		GameSlug:       launcher.PTRGameSlug,
 	}
-	prefs.SetRootForProfile("roguelike-fresh-1", fresh)
 	prefs.SetDiscoveredGames([]launcher.Game{
-		{Slug: launcher.DefaultGameSlug, NameSideBar: "Legacy", RealmName: "Rogue-Lite (Live)"},
-		{Slug: "roguelike-fresh-1", NameSideBar: "Fresh I", RealmName: "Roguelite - Fresh I"},
+		{Slug: launcher.DefaultGameSlug, NameSideBar: "Production", RealmName: "Rogue-Lite (Live)"},
+		{Slug: launcher.PTRGameSlug, NameSideBar: "PTR", RealmName: "Rogue-Lite (PTR)"},
 	})
 	if err := store.Save(prefs); err != nil {
 		t.Fatal(err)
@@ -1065,7 +1072,7 @@ func TestSettingsCopyAddonsAndCharacterToNewName(t *testing.T) {
 	if !ok {
 		t.Fatal("new character name entry not found")
 	}
-	newNameEntry.SetText("FreshMain")
+	newNameEntry.SetText("PTRMain")
 
 	tapButton(t, copyOverlay, "Copy")
 	driver.until(t, "copy completed summary", func() bool {
@@ -1075,13 +1082,13 @@ func TestSettingsCopyAddonsAndCharacterToNewName(t *testing.T) {
 		return found
 	})
 
-	if got, err := os.ReadFile(filepath.Join(fresh, "WTF", "Account", "TRASHY", "Roguelite - Fresh I", "FreshMain", "layout-local.txt")); err != nil || string(got) != "layout-data" {
+	if got, err := os.ReadFile(filepath.Join(ptr, "WTF", "Account", "TRASHY", "Rogue-Lite (PTR)", "PTRMain", "layout-local.txt")); err != nil || string(got) != "layout-data" {
 		t.Fatalf("copied character layout = %q, %v", got, err)
 	}
-	if got, err := os.ReadFile(filepath.Join(fresh, "WTF", "Config.wtf")); err != nil || !strings.Contains(string(got), `SET realmName "Roguelite - Fresh I"`) {
+	if got, err := os.ReadFile(filepath.Join(ptr, "WTF", "Config.wtf")); err != nil || !strings.Contains(string(got), `SET realmName "Rogue-Lite (PTR)"`) {
 		t.Fatalf("copied Config.wtf = %q, %v", got, err)
 	}
-	if got, err := os.ReadFile(filepath.Join(fresh, "Interface", "AddOns", "WeakAuras", "init.lua")); err != nil || string(got) != "wa" {
+	if got, err := os.ReadFile(filepath.Join(ptr, "Interface", "AddOns", "WeakAuras", "init.lua")); err != nil || string(got) != "wa" {
 		t.Fatalf("copied addon = %q, %v", got, err)
 	}
 }

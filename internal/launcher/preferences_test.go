@@ -197,8 +197,9 @@ func TestExtraProfileStorageIsolationAndCopyOnWrite(t *testing.T) {
 	if !prefs.SetDiscoveredGames([]Game{
 		{Slug: DefaultGameSlug, Realmlist: "prod.example"},
 		{Slug: PTRGameSlug, Realmlist: "ptr.example"},
-		{Slug: "roguelike-fresh", Name: "Fresh Realm", Realmlist: "fresh.example"},
-		{Slug: "roguelike-fresh", Name: "Duplicate"},
+		{Slug: "roguelike-fresh-1", Name: "Fresh I", Realmlist: "prod.example", FileSourceSlug: DefaultGameSlug},
+		{Slug: "roguelike-seasonal", Name: "Seasonal", Realmlist: "seasonal.example"},
+		{Slug: "roguelike-seasonal", Name: "Duplicate"},
 		{Slug: "../bad", Name: "Invalid"},
 	}) {
 		t.Fatal("SetDiscoveredGames returned false for initial games")
@@ -206,29 +207,31 @@ func TestExtraProfileStorageIsolationAndCopyOnWrite(t *testing.T) {
 	if prefs.SetDiscoveredGames([]Game{
 		{Slug: DefaultGameSlug, Realmlist: "prod.example"},
 		{Slug: PTRGameSlug, Realmlist: "ptr.example"},
-		{Slug: "roguelike-fresh", Name: "Fresh Realm", Realmlist: "fresh.example"},
+		{Slug: "roguelike-fresh-1", Name: "Fresh I", Realmlist: "prod.example", FileSourceSlug: DefaultGameSlug},
+		{Slug: "roguelike-seasonal", Name: "Seasonal", Realmlist: "seasonal.example"},
 	}) {
 		t.Fatal("SetDiscoveredGames reported change for identical games")
 	}
-	if got := strings.Join(prefs.ProfileSlugs(), ","); got != "roguelike-prod,roguelike-fresh,roguelike" {
+	// Unified live realms sharing Production's files must not appear as separate client profiles.
+	if got := strings.Join(prefs.ProfileSlugs(), ","); got != "roguelike-prod,roguelike-seasonal,roguelike" {
 		t.Fatalf("ProfileSlugs() = %q", got)
 	}
 
 	// Copy-on-write check: validating a conflicting folder must not mutate prefs.
-	if err := prefs.ValidateRootForProfile("roguelike-fresh", prod); err == nil {
+	if err := prefs.ValidateRootForProfile("roguelike-seasonal", prod); err == nil {
 		t.Fatal("extra profile accepted Production folder")
 	}
-	if got := prefs.RootForProfile("roguelike-fresh"); got != "" {
+	if got := prefs.RootForProfile("roguelike-seasonal"); got != "" {
 		t.Fatalf("ValidateRootForProfile mutated extra profile root to %q", got)
 	}
 
-	prefs.SetRootForProfile("roguelike-fresh", fresh)
-	if err := prefs.ValidateLaunchTargetForProfile("roguelike-fresh", LaunchTarget{Manager: "steam", ID: "100"}); err == nil {
+	prefs.SetRootForProfile("roguelike-seasonal", fresh)
+	if err := prefs.ValidateLaunchTargetForProfile("roguelike-seasonal", LaunchTarget{Manager: "steam", ID: "100"}); err == nil {
 		t.Fatal("extra profile accepted Production Steam shortcut")
 	}
-	prefs.SetLaunchTargetForProfile("roguelike-fresh", LaunchTarget{Manager: "steam", ID: "300"})
-	prefs.SetGameSettingsForProfile("roguelike-fresh", GameSettings{Language: "deDE", SkipUpdateBeforePlay: true})
-	prefs.GameSlug = "roguelike-fresh"
+	prefs.SetLaunchTargetForProfile("roguelike-seasonal", LaunchTarget{Manager: "steam", ID: "300"})
+	prefs.SetGameSettingsForProfile("roguelike-seasonal", GameSettings{Language: "deDE", SkipUpdateBeforePlay: true})
+	prefs.GameSlug = "roguelike-seasonal"
 
 	if err := store.Save(prefs); err != nil {
 		t.Fatal(err)
@@ -240,9 +243,9 @@ func TestExtraProfileStorageIsolationAndCopyOnWrite(t *testing.T) {
 	if !reflect.DeepEqual(loaded, prefs) {
 		t.Fatalf("loaded = %+v, want %+v", loaded, prefs)
 	}
-	if loaded.RootForProfile("roguelike-fresh") != fresh ||
-		loaded.LaunchTargetForProfile("roguelike-fresh") != (LaunchTarget{Manager: "steam", ID: "300"}) ||
-		loaded.GameSettingsForProfile("roguelike-fresh").ShouldUpdateBeforePlay() {
+	if loaded.RootForProfile("roguelike-seasonal") != fresh ||
+		loaded.LaunchTargetForProfile("roguelike-seasonal") != (LaunchTarget{Manager: "steam", ID: "300"}) ||
+		loaded.GameSettingsForProfile("roguelike-seasonal").ShouldUpdateBeforePlay() {
 		t.Fatalf("extra profile fields not preserved: %+v", loaded)
 	}
 	if !loaded.GameSettingsForProfile(DefaultGameSlug).ShouldUpdateBeforePlay() {
@@ -278,8 +281,17 @@ func TestBottlesLaunchArgumentsRespectsOptInAutoLoginAndUserFlags(t *testing.T) 
 		BottlesFlags: "-realmlist\ncustom.host\n-login\nalt",
 	}, info, login)
 	want = []string{"-realmlist", "custom.host", "-login", "alt", "-realmname", "Roguelite - Fresh I"}
+	// Unified live client (DefaultGameSlug) omits -realmname so in-game realm
+	// switching persists, while keeping -realmlist and opt-in auto-login.
+	prodInfo := DiscoveredGame{
+		Slug:      DefaultGameSlug,
+		Realmlist: "198.51.100.10",
+		RealmName: "Rogue-Lite (Live)",
+	}
+	got = BottlesLaunchArguments(GameSettings{AutoLogin: true}, prodInfo, login)
+	want = []string{"-realmlist", "198.51.100.10", "-login", "player", "-password", "secret-password"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("custom flag override args = %q, want %q", got, want)
+		t.Fatalf("DefaultGameSlug args = %q, want %q", got, want)
 	}
 }
 

@@ -148,7 +148,7 @@ func (u *Updater) Run(ctx context.Context, manifest Manifest, token string, opts
 		if err != nil {
 			return result, errors.New("unsafe pending install marker")
 		}
-		if pendingInstall != "" && game.Slug != pendingInstall {
+		if pendingInstall != "" && game.Slug != pendingInstall && !(game.Slug == DefaultGameSlug && IsKnownUnifiedLiveSlug(pendingInstall)) {
 			if pendingInstall == PTRGameSlug {
 				return result, errors.New("this folder needs its first PTR install; select the PTR profile before updating")
 			}
@@ -192,7 +192,7 @@ func (u *Updater) Run(ctx context.Context, manifest Manifest, token string, opts
 					runErr = errors.New("game folder changed during the update")
 				}
 			}
-			if runErr == nil && pendingInstall != "" && game.Slug == pendingInstall && !opts.Quick {
+			if runErr == nil && pendingInstall != "" && (game.Slug == pendingInstall || (game.Slug == DefaultGameSlug && IsKnownUnifiedLiveSlug(pendingInstall))) && !opts.Quick {
 				if err := installation.Remove(ptrInstallMarker); err != nil && !errors.Is(err, os.ErrNotExist) {
 					if pendingInstall == PTRGameSlug {
 						runErr = fmt.Errorf("could not mark PTR installed: %w", err)
@@ -387,7 +387,7 @@ func (u *Updater) Run(ctx context.Context, manifest Manifest, token string, opts
 	if locale != "" {
 		configCVars = append(configCVars, gameCVar{"locale", locale})
 	}
-	if realmName := sanitizeRealmNameCVar(game.RealmName); realmName != "" {
+	if realmName := sanitizeRealmNameCVar(game.RealmName); realmName != "" && game.Slug != DefaultGameSlug {
 		configCVars = append(configCVars, gameCVar{"realmName", realmName})
 	}
 	if len(configCVars) > 0 {

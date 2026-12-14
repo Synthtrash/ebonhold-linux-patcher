@@ -359,14 +359,14 @@ func TestRunCLIListGamesOutputsSlugsAndRealmlists(t *testing.T) {
 func TestRunCLIRejectsConflictWithSavedExtraProfile(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	fresh := t.TempDir()
-	seedToken(t, fresh, "token")
+	seasonal := t.TempDir()
+	seedToken(t, seasonal, "token")
 	store, err := NewPreferencesStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	var prefs Preferences
-	prefs.SetRootForProfile("roguelike-fresh", fresh)
+	prefs.SetRootForProfile("roguelike-seasonal", seasonal)
 	if err := store.Save(prefs); err != nil {
 		t.Fatal(err)
 	}
@@ -375,8 +375,38 @@ func TestRunCLIRejectsConflictWithSavedExtraProfile(t *testing.T) {
 		manifest:   manifest(nil, Game{Slug: "roguelike-prod"}),
 	}
 	console := NewConsole(strings.NewReader(""), &strings.Builder{}, &strings.Builder{}, false, false)
-	err = RunCLI(t.Context(), api, fresh, []string{"--client-dir=" + fresh, "--game=roguelike-prod"}, console)
-	if err == nil || !strings.Contains(err.Error(), "--game=roguelike-fresh") || api.manifestCalls != 0 {
+	err = RunCLI(t.Context(), api, seasonal, []string{"--client-dir=" + seasonal, "--game=roguelike-prod"}, console)
+	if err == nil || !strings.Contains(err.Error(), "--game=roguelike-seasonal") || api.manifestCalls != 0 {
 		t.Fatalf("expected conflict with saved extra profile before API call; err=%v calls=%d", err, api.manifestCalls)
+	}
+}
+
+func TestRunCLIFallsBackUnifiedFreshSlugToProduction(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	seedToken(t, root, "token")
+	patch := []byte("unified patch")
+	api := &cliManifestAPI{
+		updaterAPI: &updaterAPI{
+			data:     map[string][]byte{"1": patch},
+			urlCalls: make(map[string]int),
+		},
+		manifest: manifest(nil, Game{
+			Slug:      DefaultGameSlug,
+			Realmlist: "prod.example",
+			Files:     []ManifestFile{file("1", "Data/patch-4.MPQ", patch, nil)},
+		}),
+	}
+	var stdout, stderr strings.Builder
+	console := NewConsole(strings.NewReader(""), &stdout, &stderr, false, false)
+	if err := RunCLI(t.Context(), api, root, []string{"--client-dir=" + root, "--game=roguelike-fresh-1"}, console); err != nil {
+		t.Fatalf("CLI fallback for unified fresh slug failed: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "using roguelike-prod") {
+		t.Fatalf("expected fallback notice on stderr, got %q", stderr.String())
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "Data", "patch-4.MPQ")); err != nil || string(got) != string(patch) {
+		t.Fatalf("downloaded file = %q, %v", got, err)
 	}
 }

@@ -41,9 +41,9 @@ func (u *launcherUI) profileHintText(slug string) string {
 		return u.tr("Choose the Production client folder in Setup.")
 	}
 	if slug == launcher.DefaultGameSlug && setupFolderMissing(otherRoot) {
-		return u.tr("To try PTR, switch profiles and create a separate copy in Setup.")
+		return u.tr("Switch realms in-game. To try PTR, switch profiles and create a separate copy in Setup.")
 	}
-	return u.tr("Production and PTR use separate folders.")
+	return u.tr("Switch realms in-game. Production and PTR use separate folders.")
 }
 
 func (u *launcherUI) buildHomeView(newsPreview fyne.CanvasObject) *container.Scroll {

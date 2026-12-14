@@ -353,9 +353,11 @@ type launcherUI struct {
 	downloadStarted   time.Time
 	copyInProgress    bool
 	copyCancel        context.CancelFunc
-	checkingLaunch    bool
-	discoveringGames  bool
-	launchAttempt     uint64
+	checkingLaunch        bool
+	discoveringGames      bool
+	consolidating         bool
+	consolidateDialogOpen bool
+	launchAttempt         uint64
 	addonBusy         bool
 	addonRows         []addonRow
 	addonSelected     map[int64]bool
@@ -402,8 +404,10 @@ type launcherUI struct {
 	copyActivity    *widget.Label
 	copyProgress    *widget.ProgressBarInfinite
 	cancelCopyBtn   *widget.Button
-	copyBanner       *fyne.Container
-	releaseBanner    *fyne.Container
+	copyBanner        *fyne.Container
+	consolidateBanner *fyne.Container
+	consolidateLabel  *widget.Label
+	releaseBanner     *fyne.Container
 	releaseLabel     *widget.Label
 	releaseLink      *widget.Hyperlink
 	availableRelease *launcher.ReleaseInfo
@@ -571,7 +575,7 @@ func renderWindow(w fyne.Window, api launcher.API, launcherPath string, prefsSto
 	u.buildBanners(screenInset)
 	background := container.NewStack(canvas.NewRectangle(hexColor(colorBG)), launcherBackdrop(), u.dimWallpaper)
 	u.content = container.NewBorder(
-		container.New(layout.NewCustomPaddedVBoxLayout(0), topbar, u.releaseBanner, u.copyBanner),
+		container.New(layout.NewCustomPaddedVBoxLayout(0), topbar, u.consolidateBanner, u.releaseBanner, u.copyBanner),
 		nil, nil, nil, background, u.screenStack,
 	)
 	w.SetContent(u.content)
@@ -596,9 +600,10 @@ func renderWindow(w fyne.Window, api launcher.API, launcherPath string, prefsSto
 	}
 	u.refreshSetup()
 	u.switchScreen("home")
+	u.checkLiveConsolidation(true, true)
 	u.startBackgroundWorkers(statusTicks)
 
-	if notice == "" && setupFolderMissing(prefs.RootForProfile(prefs.GameSlug)) {
+	if notice == "" && setupFolderMissing(u.selectedRoot()) {
 		u.switchScreen("setup")
 	}
 
@@ -745,6 +750,31 @@ func (u *launcherUI) buildBanners(screenInset float32) {
 				container.NewBorder(nil, nil, u.releaseLabel, container.NewHBox(openUpdate, container.NewCenter(u.releaseLink), dismiss)))),
 	)
 	u.releaseBanner.Hide()
+
+	u.consolidateLabel = widget.NewLabel(u.tr("Multiple live game copies found. Choose which one to keep to free disk space."))
+	u.consolidateLabel.Importance = widget.WarningImportance
+	u.consolidateLabel.Truncation = fyne.TextTruncateEllipsis
+	openConsolidate := widget.NewButton(u.tr("Choose copy…"), func() {
+		u.mu.Lock()
+		prefs := u.prefs
+		u.mu.Unlock()
+		plan := launcher.PlanLiveConsolidation(prefs)
+		if plan.NeedsPrompt {
+			u.showConsolidateClientsDialog(plan, prefs.GameSlug)
+		} else {
+			u.checkLiveConsolidation(false, false)
+		}
+	})
+	openConsolidate.Importance = widget.HighImportance
+	consolidateRule := canvas.NewRectangle(hexColor(colorBorder))
+	consolidateRule.SetMinSize(fyne.NewSize(1, 1))
+	u.consolidateBanner = container.NewStack(
+		canvas.NewRectangle(hexColor(colorCard)),
+		container.NewBorder(nil, consolidateRule, nil, nil,
+			container.New(layout.NewCustomPaddedLayout(4, 4, screenInset, screenInset),
+				container.NewBorder(nil, nil, nil, openConsolidate, u.consolidateLabel))),
+	)
+	u.consolidateBanner.Hide()
 }
 
 func (u *launcherUI) startBackgroundWorkers(statusTicks <-chan time.Time) {
@@ -853,12 +883,6 @@ func (u *launcherUI) profileShortName(slug string) string {
 func (u *launcherUI) profileDisplayLabel(slug string) string {
 	switch slug {
 	case "", launcher.DefaultGameSlug:
-		u.mu.Lock()
-		info, ok := u.prefs.DiscoveredGameInfo(launcher.DefaultGameSlug)
-		u.mu.Unlock()
-		if ok && strings.EqualFold(info.Name, "Legacy") {
-			return u.tr("Legacy")
-		}
 		return u.tr("Production")
 	case launcher.PTRGameSlug:
 		return u.tr("PTR")
@@ -866,7 +890,7 @@ func (u *launcherUI) profileDisplayLabel(slug string) string {
 		u.mu.Lock()
 		info, ok := u.prefs.DiscoveredGameInfo(slug)
 		u.mu.Unlock()
-		if slug == "roguelike-fresh-1" || slug == "roguelike-fresh" || (ok && strings.EqualFold(info.Name, "Fresh I")) {
+		if launcher.IsKnownUnifiedLiveSlug(slug) || (ok && strings.EqualFold(info.Name, "Fresh I")) {
 			return u.tr("Fresh Realm")
 		}
 		if ok && info.Name != "" {
@@ -950,6 +974,7 @@ func (u *launcherUI) applyDiscoveredGames(games []launcher.Game) int {
 		if u.statusDialogRefresh != nil {
 			u.statusDialogRefresh()
 		}
+		u.checkLiveConsolidation(false, true)
 	}
 	return added
 }
@@ -973,7 +998,7 @@ func (u *launcherUI) launchTarget() launcher.LaunchTarget {
 }
 
 func (u *launcherUI) gameActionBusy() bool {
-	return u.updateInProgress || u.copyInProgress || u.signingIn || u.checkingLaunch || u.discoveringGames || u.addonBusy
+	return u.updateInProgress || u.copyInProgress || u.signingIn || u.checkingLaunch || u.discoveringGames || u.addonBusy || u.consolidating
 }
 
 func (u *launcherUI) setServerStatus(text string, tint color.Color) {

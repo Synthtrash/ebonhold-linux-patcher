@@ -773,6 +773,22 @@ func TestUpdaterResolvesFileSourceSlugAndSetsRealmName(t *testing.T) {
 	if _, err := u.Run(context.Background(), cyclic, "token", UpdateOptions{GameSlug: "a"}, nil); err == nil || !strings.Contains(err.Error(), "cycle") {
 		t.Fatalf("expected cycle error, got %v", err)
 	}
+
+	// Updating DefaultGameSlug must NOT overwrite the player's in-game realmName choice in WTF/Config.wtf.
+	prodRoot, prodUpdater := setupUpdater(t, api)
+	mustWrite(t, filepath.Join(prodRoot, "WTF", "Config.wtf"), []byte("SET realmName \"Roguelite - Fresh I\"\n"))
+	prodManifest := manifest(nil, Game{
+		Slug:      DefaultGameSlug,
+		Realmlist: "prod.example",
+		RealmName: "Rogue-Lite (Live)",
+		Files:     []ManifestFile{file("1", "Data/patch-4.MPQ", basePatch, nil)},
+	})
+	if _, err := prodUpdater.Run(context.Background(), prodManifest, "token", UpdateOptions{GameSlug: DefaultGameSlug}, nil); err != nil {
+		t.Fatalf("prod update failed: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(prodRoot, "WTF", "Config.wtf")); err != nil || !strings.Contains(string(got), `SET realmName "Roguelite - Fresh I"`) {
+		t.Fatalf("Production update overwrote in-game realmName in Config.wtf: %q, %v", got, err)
+	}
 }
 
 func TestUpdaterHonorsInstallOnlyIfMissingPolicy(t *testing.T) {
