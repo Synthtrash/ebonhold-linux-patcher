@@ -124,6 +124,27 @@ func isExtraProfileSlug(gameSlug string) bool {
 	return gameSlug != "" && gameSlug != DefaultGameSlug && gameSlug != PTRGameSlug && ValidGameSlug(gameSlug)
 }
 
+// IsKnownUnifiedLiveSlug reports whether slug is a known live-realm alias that
+// shares the single Production client files (e.g. Fresh Realm).
+func IsKnownUnifiedLiveSlug(slug string) bool {
+	return slug == "roguelike-fresh" || strings.HasPrefix(slug, "roguelike-fresh-")
+}
+
+// IsUnifiedLiveSlug reports whether gameSlug is a live-realm profile that
+// shares Production's game files and should not maintain an extra client copy.
+func (p Preferences) IsUnifiedLiveSlug(gameSlug string) bool {
+	if !isExtraProfileSlug(gameSlug) {
+		return false
+	}
+	if IsKnownUnifiedLiveSlug(gameSlug) {
+		return true
+	}
+	if info, ok := p.DiscoveredGameInfo(gameSlug); ok && info.FileSourceSlug == DefaultGameSlug {
+		return true
+	}
+	return false
+}
+
 func sanitizeGameLabel(text string) string {
 	text = strings.TrimSpace(text)
 	if text == "" || len(text) > 128 {
@@ -191,9 +212,9 @@ func (p Preferences) DiscoveredGameInfo(slug string) (DiscoveredGame, bool) {
 	return DiscoveredGame{}, false
 }
 
-// ProfileSlugs returns all known game slugs in display order:
-// Production first, followed by other live/discovered realms, then PTR,
-// followed by any other configured extra slugs.
+// ProfileSlugs returns all standalone client profiles in display order:
+// Production first, followed by any independent discovered/configured games
+// (excluding live realms that share Production's client files), then PTR.
 func (p Preferences) ProfileSlugs() []string {
 	slugs := []string{DefaultGameSlug}
 	seen := map[string]bool{
@@ -201,19 +222,19 @@ func (p Preferences) ProfileSlugs() []string {
 		PTRGameSlug:     true,
 	}
 	for _, g := range p.DiscoveredGames {
-		if ValidGameSlug(g.Slug) && !seen[g.Slug] {
+		if ValidGameSlug(g.Slug) && !seen[g.Slug] && !p.IsUnifiedLiveSlug(g.Slug) {
 			seen[g.Slug] = true
 			slugs = append(slugs, g.Slug)
 		}
 	}
 	var extras []string
 	for slug := range p.ExtraProfiles {
-		if isExtraProfileSlug(slug) && !seen[slug] {
+		if isExtraProfileSlug(slug) && !seen[slug] && !p.IsUnifiedLiveSlug(slug) {
 			seen[slug] = true
 			extras = append(extras, slug)
 		}
 	}
-	if isExtraProfileSlug(p.GameSlug) && !seen[p.GameSlug] {
+	if isExtraProfileSlug(p.GameSlug) && !seen[p.GameSlug] && !p.IsUnifiedLiveSlug(p.GameSlug) {
 		seen[p.GameSlug] = true
 		extras = append(extras, p.GameSlug)
 	}
@@ -236,6 +257,45 @@ func (p Preferences) AllProfileRoots() map[string]string {
 		}
 	}
 	return roots
+}
+
+// ProtectedRootsExcept returns every configured client root except those
+// belonging to excludeSlugs.
+func (p Preferences) ProtectedRootsExcept(excludeSlugs ...string) []string {
+	excluded := make(map[string]bool, len(excludeSlugs))
+	for _, slug := range excludeSlugs {
+		excluded[normalizeGameSlug(slug)] = true
+	}
+	all := p.AllProfileRoots()
+	slugs := make([]string, 0, len(all))
+	for slug := range all {
+		if !excluded[slug] {
+			slugs = append(slugs, slug)
+		}
+	}
+	slices.Sort(slugs)
+	roots := make([]string, 0, len(slugs))
+	for _, slug := range slugs {
+		roots = append(roots, all[slug])
+	}
+	return roots
+}
+
+// DeleteExtraProfile removes an extra profile entry from ExtraProfiles.
+func (p *Preferences) DeleteExtraProfile(gameSlug string) {
+	if !isExtraProfileSlug(gameSlug) || len(p.ExtraProfiles) == 0 {
+		return
+	}
+	if _, ok := p.ExtraProfiles[gameSlug]; !ok {
+		return
+	}
+	cloned := maps.Clone(p.ExtraProfiles)
+	delete(cloned, gameSlug)
+	if len(cloned) == 0 {
+		p.ExtraProfiles = nil
+	} else {
+		p.ExtraProfiles = cloned
+	}
 }
 
 func (p *Preferences) updateExtraProfile(gameSlug string, edit func(*ProfileConfig)) {

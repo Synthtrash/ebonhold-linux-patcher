@@ -27,7 +27,7 @@ Optional: check the archive with `sha256sum -c` followed by the name of its matc
 
 ## First setup
 
-1. Open **Setup**. If you need the game files, choose **I need to install it**. If you already have Ebonhold, let the launcher look for it, or choose `Wow.exe` or the folder containing it and `Data/`. Use a separate folder for each profile.
+1. Open **Setup**. If you need the game files, choose **I need to install it**. If you already have Ebonhold, let the launcher look for it, or choose `Wow.exe` or the folder containing it and `Data/`. Live realms (Legacy and Fresh) share one **Production** folder and switch realms in-game; keep **PTR** in its own separate folder.
 2. Under **How to launch**, choose the app you already use. Pick your existing Bottles bottle or a matching Steam or Lutris shortcut. If there is one matching shortcut, the launcher suggests it. Use **Advanced** only if you need to enter an ID. If you only want the updater, choose **Start the game myself**.
 3. On **Next steps**, use **Test launch** to see whether the game opens without a launcher update. Then use **Play** on Home. If you chose **Start the game myself**, update here and start the game from your usual app.
 
@@ -36,6 +36,8 @@ Drag the title bar to move the folder or file picker inside the launcher. On sma
 Steam needs a non-Steam shortcut pointing to that folder's `Wow.exe`. The launcher won't edit your Steam, Lutris, or Bottles settings. If you move the game, choose its launch target again in **Setup**.
 
 If you create a separate copy in Setup, **Check space** shows the destination, estimated copy size, and free space before copying. An activity bar stays visible while the launcher checks space or copies files. Keep the launcher open until the copy is ready, then use the install button on Home before playing it.
+
+If you previously kept separate Legacy and Fresh folders, the launcher prompts you to choose which copy to keep, can copy missing WTF character profiles over first, and removes the extra folder to reclaim disk space.
 
 If you move or delete a test copy, reopen **Setup** on that profile. **Create PTR copy** offers the previous path if it is free, or you can choose an existing folder.
 

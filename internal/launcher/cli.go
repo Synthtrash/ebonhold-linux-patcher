@@ -369,7 +369,7 @@ func RunCLI(ctx context.Context, api API, root string, args []string, console *C
 	var prefs Preferences
 	if !opts.Status && !opts.ListGames && !opts.ListAddons && !opts.CheckAddons {
 		if !opts.Verify && !opts.DryRun {
-			if pending := PendingInstallSlug(root); pending != "" && opts.GameSlug != pending {
+			if pending := PendingInstallSlug(root); pending != "" && opts.GameSlug != pending && !(opts.GameSlug == DefaultGameSlug && IsKnownUnifiedLiveSlug(pending)) {
 				if pending == PTRGameSlug {
 					return errors.New("this folder needs its first PTR install; use --game=roguelike with this folder")
 				}
@@ -436,9 +436,12 @@ func RunCLI(ctx context.Context, api API, root string, args []string, console *C
 	if opts.Status {
 		return nil
 	}
-	game, err := selectGame(manifest, opts.GameSlug)
+	game, fellBack, err := selectGame(manifest, opts.GameSlug)
 	if err != nil {
 		return err
+	}
+	if fellBack && !opts.Quiet {
+		fmt.Fprintf(console.Err, "[INFO] Game slug %q now shares the main live client; using %s.\n", opts.GameSlug, game.Slug)
 	}
 	if opts.Debug {
 		fmt.Fprintf(console.Err, "[DEBUG] installation=%q game=%q\n", root, game.Slug)
@@ -630,17 +633,24 @@ func writeGamesList(out io.Writer, games []Game, quiet bool) {
 	}
 }
 
-func selectGame(manifest Manifest, slug string) (Game, error) {
+func selectGame(manifest Manifest, slug string) (Game, bool, error) {
 	for _, game := range manifest.Data.Games {
 		if game.Slug == slug {
-			return game, nil
+			return game, false, nil
+		}
+	}
+	if IsKnownUnifiedLiveSlug(slug) {
+		for _, game := range manifest.Data.Games {
+			if game.Slug == DefaultGameSlug {
+				return game, true, nil
+			}
 		}
 	}
 	available := make([]string, 0, len(manifest.Data.Games))
 	for _, game := range manifest.Data.Games {
 		available = append(available, game.Slug)
 	}
-	return Game{}, fmt.Errorf("game slug %q not found in manifest; available: %s", slug, strings.Join(available, ", "))
+	return Game{}, false, fmt.Errorf("game slug %q not found in manifest; available: %s", slug, strings.Join(available, ", "))
 }
 
 func statesToAddons(states []AddonStatus) []Addon {

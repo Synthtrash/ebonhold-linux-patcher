@@ -682,11 +682,11 @@ func TestOfflineManagedAddonRemovalRequiresConfirmation(t *testing.T) {
 }
 
 func TestCheckRealmsDiscoversNewGameSlugAndPersistsIsolatedProfile(t *testing.T) {
-	fresh := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(fresh, "Data"), 0700); err != nil {
+	seasonal := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(seasonal, "Data"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(fresh, "Wow.exe"), []byte("wow"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(seasonal, "Wow.exe"), []byte("wow"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -697,8 +697,9 @@ func TestCheckRealmsDiscoversNewGameSlugAndPersistsIsolatedProfile(t *testing.T)
 			Data: launcher.ManifestData{
 				Games: []launcher.Game{
 					{Slug: launcher.DefaultGameSlug, NameSideBar: "Legacy", Realmlist: "prod.example"},
+					{Slug: "roguelike-fresh-1", NameSideBar: "Fresh I", Realmlist: "prod.example", FileSourceSlug: launcher.DefaultGameSlug},
+					{Slug: "roguelike-seasonal", NameSideBar: "Seasonal", Realmlist: "seasonal.example"},
 					{Slug: launcher.PTRGameSlug, Realmlist: "ptr.example"},
-					{Slug: "roguelike-fresh-1", NameSideBar: "Fresh I", Realmlist: "fresh.example"},
 				},
 			},
 		},
@@ -714,23 +715,24 @@ func TestCheckRealmsDiscoversNewGameSlugAndPersistsIsolatedProfile(t *testing.T)
 	tapButton(t, w.Content(), "Setup")
 	tapButton(t, w.Content(), "Check realms")
 
-	const freshLabel = "Fresh Realm"
-	driver.until(t, "discovered fresh realm profile in Setup select", func() bool {
+	const seasonalLabel = "Seasonal"
+	// Unified Fresh I stays under Production; only independent Seasonal adds a new profile.
+	driver.until(t, "discovered standalone seasonal profile in Setup select", func() bool {
 		sel, ok := findControl(w.Content(), func(s *widget.Select) bool {
-			return len(s.Options) == 3 && s.Options[0] == "Legacy" && s.Options[1] == freshLabel && s.Options[2] == "PTR"
+			return len(s.Options) == 3 && s.Options[0] == "Production" && s.Options[1] == seasonalLabel && s.Options[2] == "PTR"
 		})
 		return ok && sel != nil
 	})
 
 	// Switch to the discovered profile on Home and assign its own folder in Setup.
 	tapButton(t, w.Content(), "Home")
-	tapButton(t, w.Content(), freshLabel)
+	tapButton(t, w.Content(), seasonalLabel)
 	tapButton(t, w.Content(), "Setup")
 	folderEntry, ok := findControl(w.Content(), func(e *widget.Entry) bool { return e.Text == "" })
 	if !ok {
 		t.Fatal("empty game folder entry for new profile not found")
 	}
-	folderEntry.SetText(fresh)
+	folderEntry.SetText(seasonal)
 
 	// Switching back to Home should not expose the raw realmlist host/IP.
 	tapButton(t, w.Content(), "Home")
@@ -741,7 +743,7 @@ func TestCheckRealmsDiscoversNewGameSlugAndPersistsIsolatedProfile(t *testing.T)
 		return ok && lbl != nil
 	})
 	if lbl, ok := findControl(w.Content(), func(l *widget.Label) bool {
-		return strings.Contains(l.Text, "fresh.example")
+		return strings.Contains(l.Text, "seasonal.example")
 	}); ok && lbl != nil {
 		t.Fatalf("unexpected realmlist exposed on Home: %q", lbl.Text)
 	}
@@ -750,10 +752,10 @@ func TestCheckRealmsDiscoversNewGameSlugAndPersistsIsolatedProfile(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.GameSlug != "roguelike-fresh-1" ||
+	if loaded.GameSlug != "roguelike-seasonal" ||
 		loaded.ProductionRoot != production ||
-		loaded.RootForProfile("roguelike-fresh-1") != fresh ||
-		len(loaded.DiscoveredGames) != 3 {
+		loaded.RootForProfile("roguelike-seasonal") != seasonal ||
+		len(loaded.DiscoveredGames) != 4 {
 		t.Fatalf("persisted preferences = %+v", loaded)
 	}
 }

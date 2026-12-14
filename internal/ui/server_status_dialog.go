@@ -49,9 +49,51 @@ func realmStateVisual(tr translate, state string) (label string, tint color.Colo
 	}
 }
 
+func isPTRRealmName(name, ptrName string) bool {
+	clean := strings.TrimSpace(name)
+	if clean == "" {
+		return false
+	}
+	if ptrName != "" && strings.EqualFold(clean, strings.TrimSpace(ptrName)) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(clean), "(ptr)")
+}
+
 func (u *launcherUI) formatHeaderRealmStatus(rs launcher.RealmStatus, profile string) (string, color.Color) {
 	if !strings.EqualFold(strings.TrimSpace(rs.Auth.State), "online") {
 		return u.tr("Login server offline"), hexColor(colorRed)
+	}
+	if profile == "" || profile == launcher.DefaultGameSlug {
+		ptrName := u.expectedRealmName(launcher.PTRGameSlug)
+		var live []launcher.RealmEntry
+		onlineCount := 0
+		staffCount := 0
+		for _, entry := range rs.Realms {
+			if isPTRRealmName(entry.Name, ptrName) {
+				continue
+			}
+			live = append(live, entry)
+			switch strings.ToLower(strings.TrimSpace(entry.State)) {
+			case "online", "open":
+				onlineCount++
+			case "staff":
+				staffCount++
+			}
+		}
+		if len(live) > 0 {
+			name := u.profileShortName(launcher.DefaultGameSlug)
+			switch {
+			case onlineCount == len(live):
+				return u.tr("%s · %s", u.tr("Online"), name), hexColor(colorGreen)
+			case onlineCount > 0:
+				return u.tr("%d/%d online · %s", onlineCount, len(live), name), hexColor(colorAmber)
+			case staffCount > 0:
+				return u.tr("%s · %s", u.tr("Staff only"), name), hexColor(colorAmber)
+			default:
+				return u.tr("%s · %s", u.tr("Offline"), name), hexColor(colorRed)
+			}
+		}
 	}
 	realmName := u.expectedRealmName(profile)
 	if entry, ok := rs.RealmByName(realmName); ok {
@@ -124,7 +166,9 @@ func (u *launcherUI) buildServerStatusContent() fyne.CanvasObject {
 	subtitle.Importance = widget.LowImportance
 	rows := container.New(layout.NewCustomPaddedVBoxLayout(8), flushText(subtitle))
 
-	selectedRealm := u.expectedRealmName(u.selectedGame())
+	activeProfile := u.selectedGame()
+	selectedRealm := u.expectedRealmName(activeProfile)
+	ptrRealm := u.expectedRealmName(launcher.PTRGameSlug)
 	switch {
 	case u.lastRealmStatus != nil:
 		rs := *u.lastRealmStatus
@@ -132,7 +176,12 @@ func (u *launcherUI) buildServerStatusContent() fyne.CanvasObject {
 		rows.Add(statusListRow(u.tr("Login server"), false, authLabel, authTint))
 		for _, entry := range rs.Realms {
 			label, tint := realmStateVisual(u.tr, entry.State)
-			highlight := selectedRealm != "" && strings.EqualFold(entry.Name, selectedRealm)
+			var highlight bool
+			if activeProfile == "" || activeProfile == launcher.DefaultGameSlug {
+				highlight = !isPTRRealmName(entry.Name, ptrRealm)
+			} else {
+				highlight = selectedRealm != "" && strings.EqualFold(entry.Name, selectedRealm)
+			}
 			rows.Add(statusListRow(entry.Name, highlight, label, tint))
 		}
 		if checked := formatCheckedAt(rs.CheckedAt); checked != "" {

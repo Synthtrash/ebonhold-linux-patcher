@@ -80,15 +80,15 @@ func TestCopyClientForExtraProfileGatesUntilMatchingUpdate(t *testing.T) {
 	source := t.TempDir()
 	mustWrite(t, filepath.Join(source, "Wow.exe"), []byte("wow"))
 	mustWrite(t, filepath.Join(source, "Data", "base.MPQ"), []byte("data"))
-	destination := filepath.Join(t.TempDir(), "fresh")
+	destination := filepath.Join(t.TempDir(), "seasonal")
 
-	if err := CopyClientForProfile(context.Background(), source, destination, "roguelike-fresh"); err != nil {
+	if err := CopyClientForProfile(context.Background(), source, destination, "roguelike-seasonal"); err != nil {
 		t.Fatal(err)
 	}
-	if got := PendingInstallSlug(destination); got != "roguelike-fresh" {
-		t.Fatalf("PendingInstallSlug = %q, want roguelike-fresh", got)
+	if got := PendingInstallSlug(destination); got != "roguelike-seasonal" {
+		t.Fatalf("PendingInstallSlug = %q, want roguelike-seasonal", got)
 	}
-	if PTRNeedsInstall(destination) || !ProfileNeedsInstall(destination, "roguelike-fresh") {
+	if PTRNeedsInstall(destination) || !ProfileNeedsInstall(destination, "roguelike-seasonal") {
 		t.Fatal("extra profile copy reported wrong pending install state")
 	}
 
@@ -96,20 +96,33 @@ func TestCopyClientForExtraProfileGatesUntilMatchingUpdate(t *testing.T) {
 	u := NewUpdater(api, &Authenticator{API: api}, destination)
 	games := manifest(nil,
 		Game{Slug: "roguelike-prod", Realmlist: "prod.example", Files: []ManifestFile{file("1", "Data/base.MPQ", []byte("data"), nil)}},
-		Game{Slug: "roguelike-fresh", Realmlist: "fresh.example", Files: []ManifestFile{file("1", "Data/base.MPQ", []byte("data"), nil)}},
+		Game{Slug: "roguelike-seasonal", Realmlist: "seasonal.example", Files: []ManifestFile{file("1", "Data/base.MPQ", []byte("data"), nil)}},
 	)
 	if _, err := u.Run(context.Background(), games, "token", UpdateOptions{GameSlug: "roguelike-prod"}, nil); err == nil {
-		t.Fatal("allowed Production update on pending roguelike-fresh copy")
+		t.Fatal("allowed Production update on pending roguelike-seasonal copy")
 	}
-	if _, err := u.Run(context.Background(), games, "token", UpdateOptions{GameSlug: "roguelike-fresh"}, nil); err != nil {
+	if _, err := u.Run(context.Background(), games, "token", UpdateOptions{GameSlug: "roguelike-seasonal"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := PendingInstallSlug(destination); got != "" {
 		t.Fatalf("pending install marker remained after update: %q", got)
 	}
 	realm, err := os.ReadFile(filepath.Join(destination, "Data", "enUS", "realmlist.wtf"))
-	if err != nil || string(realm) != "set realmlist fresh.example\n" {
+	if err != nil || string(realm) != "set realmlist seasonal.example\n" {
 		t.Fatalf("realmlist = %q, err=%v", realm, err)
+	}
+
+	// A stale unified Fresh pending marker is cleared when updating under Production.
+	freshDest := filepath.Join(t.TempDir(), "fresh")
+	if err := CopyClientForProfile(context.Background(), source, freshDest, "roguelike-fresh-1"); err != nil {
+		t.Fatal(err)
+	}
+	freshUpdater := NewUpdater(api, &Authenticator{API: api}, freshDest)
+	if _, err := freshUpdater.Run(context.Background(), games, "token", UpdateOptions{GameSlug: "roguelike-prod"}, nil); err != nil {
+		t.Fatalf("Production update on pending unified Fresh copy failed: %v", err)
+	}
+	if got := PendingInstallSlug(freshDest); got != "" {
+		t.Fatalf("stale unified Fresh marker remained after Production update: %q", got)
 	}
 }
 
