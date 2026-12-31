@@ -30,20 +30,20 @@ func (u *launcherUI) profileHintText(slug string) string {
 	u.mu.Unlock()
 	if slug != launcher.DefaultGameSlug && slug != launcher.PTRGameSlug {
 		if setupFolderMissing(activeRoot) {
-			return u.tr("Choose a separate %s folder or create a copy from Production in Setup.", u.profileShortName(slug))
+			return u.tr("Choose a separate %s folder or create a copy from Live in Setup.", u.profileShortName(slug))
 		}
 		return u.tr("Each game profile uses a separate folder.")
 	}
 	if slug == launcher.PTRGameSlug && setupFolderMissing(activeRoot) {
-		return u.tr("Choose a separate PTR folder or create a copy from Production in Setup.")
+		return u.tr("Choose a separate PTR folder or create a copy from Live in Setup.")
 	}
 	if strings.TrimSpace(activeRoot) == "" {
-		return u.tr("Choose the Production client folder in Setup.")
+		return u.tr("Choose the Live client folder in Setup.")
 	}
 	if slug == launcher.DefaultGameSlug && setupFolderMissing(otherRoot) {
 		return u.tr("Switch realms in-game. To try PTR, switch profiles and create a separate copy in Setup.")
 	}
-	return u.tr("Switch realms in-game. Production and PTR use separate folders.")
+	return u.tr("Switch realms in-game. Live and PTR use separate folders.")
 }
 
 func (u *launcherUI) buildHomeView(newsPreview fyne.CanvasObject) *container.Scroll {
@@ -128,7 +128,7 @@ func (u *launcherUI) buildHomeView(newsPreview fyne.CanvasObject) *container.Scr
 
 	addonManageButton := widget.NewButton(u.tr("Browse add-ons"), func() { u.switchScreen("addons") })
 	u.homeAddonStatus = widget.NewLabel(u.addonStatus.Text)
-	u.homeAddonStatus.Truncation = fyne.TextTruncateEllipsis
+	u.homeAddonStatus.Wrapping = fyne.TextWrapWord
 	u.homeAddonStatus.Importance = widget.LowImportance
 	addonRow := container.NewBorder(nil, nil, container.NewCenter(headingText(u.tr("Add-ons"), 16)), addonManageButton)
 	u.openFolderButton = widget.NewButton(u.tr("Open game folder"), func() {

@@ -43,6 +43,7 @@ type Preferences struct {
 	DiscoveredGames    []DiscoveredGame         `json:"discovered_games,omitempty"`
 	AutoLogin          bool                     `json:"auto_login,omitempty"`
 	LauncherLanguage   string                   `json:"launcher_language,omitempty"`
+	CustomGitHubAddons []GitHubAddonEntry       `json:"custom_github_addons,omitempty"`
 }
 
 type GameSettings struct {
@@ -381,7 +382,7 @@ func (p Preferences) ValidateLaunchTargetForProfile(gameSlug string, target Laun
 			}
 			if target == p.LaunchTargetForProfile(otherSlug) {
 				if (slug == DefaultGameSlug || slug == PTRGameSlug) && (otherSlug == DefaultGameSlug || otherSlug == PTRGameSlug) {
-					return errors.New("Production and PTR need different shortcuts in this manager")
+					return errors.New("Live and PTR need different shortcuts in this manager")
 				}
 				return errors.New("Each game profile needs a different shortcut in this manager")
 			}
@@ -477,7 +478,7 @@ func (p Preferences) ValidateRoots() error {
 		if err != nil {
 			switch slug {
 			case DefaultGameSlug:
-				return errors.New("could not resolve the Production folder")
+				return errors.New("could not resolve the Live folder")
 			case PTRGameSlug:
 				return errors.New("could not resolve the PTR folder")
 			default:
@@ -493,7 +494,7 @@ func (p Preferences) ValidateRoots() error {
 			same := a.infoErr == nil && b.infoErr == nil && os.SameFile(a.info, b.info)
 			if inside(a.resolved, b.resolved) || inside(b.resolved, a.resolved) || same {
 				if (a.slug == DefaultGameSlug || a.slug == PTRGameSlug) && (b.slug == DefaultGameSlug || b.slug == PTRGameSlug) {
-					return errors.New("Production and PTR must use separate client folders")
+					return errors.New("Live and PTR must use separate client folders")
 				}
 				return errors.New("Each game profile must use a separate client folder")
 			}

@@ -82,7 +82,7 @@ func ListBottles(ctx context.Context, manager string) ([]string, error) {
 	if manager != "bottles-native" && manager != "bottles-flatpak" {
 		return nil, errors.New("choose a Bottles installation")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 7850*time.Millisecond)
 	defer cancel()
 	output, err := bottlesCommand(ctx, manager, "--json", "list", "bottles").Output()
 	if err != nil {
@@ -113,7 +113,7 @@ func ListGameShortcuts(ctx context.Context, manager, root string) []GameShortcut
 	if !filepath.IsAbs(root) {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 4850*time.Millisecond)
 	defer cancel()
 	var shortcuts []GameShortcut
 	switch manager {
@@ -188,11 +188,16 @@ func readManagerFile(path string, limit int64) []byte {
 	return data
 }
 
+// Strip host TZ so Wine uses the Windows prefix clock, force LAA for 3.3.5a,
+// and drop legacy kobomagi wrapper env vars if inherited from the host.
+const legacyCompatEnvKey = "EBONHOLD_KOBOMAGI_COMPAT="
+
 func gameEnvironment(env []string) []string {
 	env = slices.DeleteFunc(env, func(value string) bool {
 		return strings.HasPrefix(value, "TZ=") ||
 			strings.HasPrefix(value, "PROTON_FORCE_LARGE_ADDRESS_AWARE=") ||
-			strings.HasPrefix(value, "WINE_LARGE_ADDRESS_AWARE=")
+			strings.HasPrefix(value, "WINE_LARGE_ADDRESS_AWARE=") ||
+			strings.HasPrefix(value, legacyCompatEnvKey)
 	})
 	return append(env, "PROTON_FORCE_LARGE_ADDRESS_AWARE=1", "WINE_LARGE_ADDRESS_AWARE=1")
 }

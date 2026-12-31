@@ -456,7 +456,7 @@ func TestAddonCatalogActionFollowsProfileSignIn(t *testing.T) {
 	// Startup check updates Home add-on status automatically when signed in.
 	driver.until(t, "Home startup add-on summary", func() bool {
 		_, ok := findControl(w.Content(), func(label *widget.Label) bool {
-			return label.Text == "Production · 0 installed · 0 updates or repairs"
+			return label.Text == "Live · No add-ons installed"
 		})
 		return ok
 	})
@@ -470,19 +470,23 @@ func TestAddonCatalogActionFollowsProfileSignIn(t *testing.T) {
 		return ok
 	})
 	list.Select(0)
-	if _, ok := findControl(w.Content(), func(label *widget.Label) bool {
+	overlay := w.Canvas().Overlays().Top()
+	if overlay == nil {
+		t.Fatal("selecting an add-on did not open the detail dialog")
+	}
+	if _, ok := findControl(overlay, func(label *widget.Label) bool {
 		return label.Text == "Complete UI replacement"
 	}); !ok {
-		t.Fatal("Add-ons inspector does not show the selected add-on description")
+		t.Fatal("Add-ons detail dialog does not show the selected add-on description")
 	}
-	if _, ok := findControl(w.Content(), func(label *widget.Label) bool {
+	if _, ok := findControl(overlay, func(label *widget.Label) bool {
 		return strings.Contains(label.Text, "2.0 MiB") && strings.Contains(label.Text, "15 Nov 2026")
 	}); !ok {
-		t.Fatal("Add-ons inspector does not show file size and updated date")
+		t.Fatal("Add-ons detail dialog does not show file size and updated date")
 	}
-	removeBtn, ok := findControl(w.Content(), func(b *widget.Button) bool { return b.Text == "Remove selected" })
-	if !ok || !removeBtn.Disabled() {
-		t.Fatal("Remove selected should stay disabled when no launcher-managed add-ons are selected")
+	tapButton(t, overlay, "Close")
+	if removeBtn, ok := findControl(w.Content(), func(b *widget.Button) bool { return b.Text == "Remove selected" }); ok && !removeBtn.Disabled() {
+		t.Fatal("Remove selected should stay hidden or disabled when no launcher-managed add-ons are selected")
 	}
 	tapButton(t, w.Content(), "Refresh catalog")
 	if _, found := findControl(w.Content(), func(button *widget.Button) bool {
@@ -491,7 +495,7 @@ func TestAddonCatalogActionFollowsProfileSignIn(t *testing.T) {
 		t.Fatal("signed-in Add-ons view has a redundant action")
 	}
 	tapButton(t, w.Content(), "Setup")
-	profile, ok := findControl(w.Content(), func(selectBox *widget.Select) bool { return selectBox.Selected == "Production" })
+	profile, ok := findControl(w.Content(), func(selectBox *widget.Select) bool { return selectBox.Selected == "Live" })
 	if !ok {
 		t.Fatal("Setup profile selector is missing")
 	}
@@ -719,7 +723,7 @@ func TestCheckRealmsDiscoversNewGameSlugAndPersistsIsolatedProfile(t *testing.T)
 	// Unified Fresh I stays under Production; only independent Seasonal adds a new profile.
 	driver.until(t, "discovered standalone seasonal profile in Setup select", func() bool {
 		sel, ok := findControl(w.Content(), func(s *widget.Select) bool {
-			return len(s.Options) == 3 && s.Options[0] == "Production" && s.Options[1] == seasonalLabel && s.Options[2] == "PTR"
+			return len(s.Options) == 3 && s.Options[0] == "Live" && s.Options[1] == seasonalLabel && s.Options[2] == "PTR"
 		})
 		return ok && sel != nil
 	})

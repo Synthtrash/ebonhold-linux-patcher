@@ -258,7 +258,7 @@ func TestAutoConsolidationMigratesSoleFreshCopyWithoutPrompt(t *testing.T) {
 	driver.until(t, "Play and startup add-on check complete after silent auto-migration", func() bool {
 		b, found := findControl(w.Content(), func(b *widget.Button) bool { return b.Text == "Play" })
 		_, addonDone := findControl(w.Content(), func(l *widget.Label) bool {
-			return strings.HasPrefix(l.Text, "Production · 0 installed")
+			return strings.HasPrefix(l.Text, "Live · No add-ons installed")
 		})
 		return found && !b.Disabled() && addonDone
 	})

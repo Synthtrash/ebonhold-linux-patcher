@@ -52,7 +52,7 @@ func configureWaylandSwapInterval(w fyne.Window) {
 	}
 }
 
-const compactDisplayEdge = 800
+const compactDisplayEdge = 812
 
 func launcherWorkArea() fyne.Size {
 	if monitor := glfw.GetPrimaryMonitor(); monitor != nil {
@@ -70,13 +70,13 @@ func fitLauncherWindow(w fyne.Window, workArea fyne.Size) {
 	// Read the actual pixel scale once the window exists. Leave space for
 	// decorations and panels, which GLFW may not subtract on Wayland.
 	x, y := w.Canvas().PixelCoordinateForPosition(fyne.NewPos(100, 100))
-	if workArea.Width <= 16 || workArea.Height <= 64 || x <= 0 || y <= 0 {
+	if workArea.Width <= 18 || workArea.Height <= 66 || x <= 0 || y <= 0 {
 		return
 	}
 	current := w.Canvas().Size()
 	size := current.Min(fyne.NewSize(
-		(workArea.Width-16)*100/float32(x),
-		(workArea.Height-64)*100/float32(y),
+		(workArea.Width-18)*100/float32(x),
+		(workArea.Height-66)*100/float32(y),
 	))
 	if size != current {
 		w.Resize(size)

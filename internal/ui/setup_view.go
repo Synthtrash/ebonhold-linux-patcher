@@ -390,11 +390,11 @@ func (u *launcherUI) onCopyPTRTapped() {
 	profileName := u.profileShortName(targetProfile)
 	source, err := filepath.Abs(original)
 	if original == "" || err != nil {
-		u.setupNotice.SetText(u.tr("Choose the Production client folder in Setup."))
+		u.setupNotice.SetText(u.tr("Choose the Live client folder in Setup."))
 		return
 	}
 	if _, err := selectedGameExecutable(source); err != nil {
-		u.setupNotice.SetText(u.tr("Choose the Production client folder in Setup."))
+		u.setupNotice.SetText(u.tr("Choose the Live client folder in Setup."))
 		return
 	}
 	beginCopy := func(path string, opts launcher.ClientCopyOptions) {

@@ -100,11 +100,11 @@ const lutrisSQLiteQuery = `import configparser, json, pathlib, sqlite3, sys
 data, config = map(pathlib.Path, sys.argv[1:])
 settings = configparser.ConfigParser()
 settings.read(config / "lutris.conf")
-db = pathlib.Path(settings.get("lutris", "pga_path", fallback="") or data / "pga.db").expanduser()
+db = pathlib.Path(settings.get("lutris", "pga_path", fallback="") or settings.get("lutris", "pga_legacy_path", fallback="") or data / "pga.db").expanduser()
 if not db.is_absolute() or not db.is_file():
     sys.exit(1)
 with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1) as conn:
     conn.row_factory = sqlite3.Row
-    rows = conn.execute("SELECT id,name,directory,configpath FROM games WHERE installed=1 AND runner='wine' LIMIT 10000")
+    rows = conn.execute("SELECT id,name,directory,configpath FROM games WHERE installed=1 AND runner='wine' LIMIT 9973")
     print(json.dumps([dict(row) for row in rows]))
 `
