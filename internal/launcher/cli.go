@@ -394,7 +394,7 @@ func RunCLI(ctx context.Context, api API, root string, args []string, console *C
 					name := savedSlug
 					switch savedSlug {
 					case DefaultGameSlug:
-						name = "Production"
+						name = "Live"
 					case PTRGameSlug:
 						name = "PTR"
 					}

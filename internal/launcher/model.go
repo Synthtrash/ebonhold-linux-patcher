@@ -149,6 +149,13 @@ type Addon struct {
 	Description   string `json:"description"`
 	FileSizeBytes any    `json:"file_size_bytes"`
 	UpdatedAt     string `json:"updated_at"`
+	Source        string `json:"source,omitempty"`
+	Slug          string `json:"slug,omitempty"`
+	Repo          string `json:"repo,omitempty"`
+	Author        string `json:"author,omitempty"`
+	Version       string   `json:"version,omitempty"`
+	Custom        bool     `json:"custom,omitempty"`
+	Folders       []string `json:"folders,omitempty"`
 }
 
 type AddonDownload struct {

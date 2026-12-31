@@ -33,6 +33,8 @@ func FindClientRoots() []string {
 		{filepath.Join(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam", "steamapps", "common"), 1},
 		{filepath.Join(dataHome, "bottles", "bottles"), 4},
 		{filepath.Join(home, ".var", "app", "com.usebottles.bottles", "data", "bottles", "bottles"), 4},
+		// Legacy Arch/CachyOS wine-wrapper layout; skipped when absent.
+		{filepath.Join(dataHome, "ebonhold-kobomagi", "prefixes"), 2},
 	}
 	found := make(map[string]struct{})
 	visited := make(map[string]struct{})

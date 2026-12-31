@@ -358,10 +358,19 @@ type launcherUI struct {
 	consolidating         bool
 	consolidateDialogOpen bool
 	launchAttempt         uint64
-	addonBusy         bool
-	addonRows         []addonRow
-	addonSelected     map[int64]bool
-	addonInspected    int
+	addonBusy          bool
+	addonRefreshing    bool
+	addonLoadedKey     string
+	addonCache         map[string]addonSnapshot
+	addonRows          []addonRow
+	visibleAddonRows  []addonRow
+	addonConflicts    []launcher.AddonConflict
+	addonCharacters   []launcher.AddonCharacter
+	addonCharacterKey string
+	addonEnableStates map[string]launcher.AddonEnableState
+	addonCategory     string
+	addonSelected     map[string]bool
+	githubAddons      *launcher.GitHubAddonClient
 	detectedManager   string
 	installedManagers map[string]bool
 	setupStep         int
@@ -488,20 +497,41 @@ type launcherUI struct {
 	setupScreens        map[int]fyne.CanvasObject
 
 	// Add-ons view controls
-	addonStatus        *widget.Label
-	addonNotice        *widget.Label
-	addonDetailTitle   *canvas.Text
-	addonDetailMeta    *widget.Label
-	addonDetailText    *widget.Label
-	addonListWidget    *widget.List
-	addonInspector     *fyne.Container
-	addonEmpty         *fyne.Container
-	addonActive        *fyne.Container
-	addonListHost      *fyne.Container
-	loadCatalog        *widget.Button
-	updateAllAddonsBtn *widget.Button
-	installAddon       *widget.Button
-	removeAddon        *widget.Button
+	addonStatus         *widget.Label
+	addonProgress       *widget.ProgressBar
+	addonNotice         *widget.Label
+	addonConflictLabel  *widget.Label
+	addonConflictBtn    *widget.Button
+	addonConflictBar    *fyne.Container
+	addonEmptyLabel     *widget.Label
+	addonCategoryBtns   map[string]*widget.Button
+	addonListWidget     *widget.List
+	addonEmpty          *fyne.Container
+	addonActive         *fyne.Container
+	addonListHost       *fyne.Container
+	loadCatalog         *widget.Button
+	addAddonBtn         *widget.Button
+	addonCharSelect     *widget.Select
+	addonCopyCharBtn    *widget.Button
+	addonCharControls   *fyne.Container
+	updateAllAddonsBtn  *widget.Button
+	enableAddonsBtn      *widget.Button
+	disableAddonsBtn     *widget.Button
+	installAddon         *widget.Button
+	removeAddon          *widget.Button
+	addonSelectionBar    *fyne.Container
+}
+
+var githubAddonClientOverride *launcher.GitHubAddonClient
+
+func resolveGitHubAddonClient(api launcher.API) *launcher.GitHubAddonClient {
+	if githubAddonClientOverride != nil {
+		return githubAddonClientOverride
+	}
+	if _, ok := api.(*launcher.HTTPAPI); ok {
+		return launcher.NewDefaultGitHubAddonClient()
+	}
+	return nil
 }
 
 func renderWindow(w fyne.Window, api launcher.API, launcherPath string, prefsStore *launcher.PreferencesStore, prefs launcher.Preferences, statusTicks <-chan time.Time, fetchNews func(context.Context) ([]launcher.NewsArticle, error), reload func(launcher.Preferences, string), notice string) func() {
@@ -520,8 +550,12 @@ func renderWindow(w fyne.Window, api launcher.API, launcherPath string, prefsSto
 		cancelWindow:    cancel,
 		prefs:             prefs,
 		inForeground:      true,
-		addonSelected:     make(map[int64]bool),
-		addonInspected:    -1,
+		addonCategory:     addonCategoryAll,
+		addonCache:        make(map[string]addonSnapshot),
+		addonSelected:     make(map[string]bool),
+		addonEnableStates: make(map[string]launcher.AddonEnableState),
+		addonCategoryBtns: make(map[string]*widget.Button),
+		githubAddons:      resolveGitHubAddonClient(api),
 		detectedManager:   tr("Detecting installed game managers…"),
 		installedManagers: make(map[string]bool),
 		setupStep:         1,
@@ -883,7 +917,7 @@ func (u *launcherUI) profileShortName(slug string) string {
 func (u *launcherUI) profileDisplayLabel(slug string) string {
 	switch slug {
 	case "", launcher.DefaultGameSlug:
-		return u.tr("Production")
+		return u.tr("Live")
 	case launcher.PTRGameSlug:
 		return u.tr("PTR")
 	default:

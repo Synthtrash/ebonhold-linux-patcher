@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "addons": [
+    {
+      "id": "ebonapi",
+      "name": "EbonAPI",
+      "author": "Siphelis",
+      "repo": "Siphelis/EbonAPI",
+      "description": "Shared Ebonhold API framework and module suite (ActionBars, AutoCallboard, EbonBuilds, EbonSpecs, EbonVault, MerchantTabs, SkillTreeAutoLoad, Toolbelt).",
+      "asset_pattern": "EbonAPI-*.zip"
+    },
+    {
+      "id": "trashed",
+      "name": "Trashed! Combat Analysis",
+      "author": "Synthtrash",
+      "repo": "Synthtrash/Trashed",
+      "description": "Combat analysis meter, pull timeline, death log, and Ebonhold tracker.",
+      "asset_pattern": "Trashed-*.zip",
+      "folders": ["Trashed"]
+    }
+  ]
+}

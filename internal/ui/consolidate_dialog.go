@@ -42,7 +42,7 @@ func (u *launcherUI) checkLiveConsolidation(startup, showDialog bool) {
 		}
 		if promotedSlug != "" && u.status != nil {
 			name := u.tr(launcher.LiveCopyDisplayName(prefs, promotedSlug))
-			u.status.SetText(u.tr("%s now uses your single Production client. Switch realms in-game.", name))
+			u.status.SetText(u.tr("%s now uses your single Live client. Switch realms in-game.", name))
 		}
 		if startup {
 			u.refreshSetup()

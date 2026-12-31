@@ -295,7 +295,7 @@ func testHomeSignIn(t *testing.T, remember bool) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("sign-in without consent left a saved password: %v", err)
 	}
-	tapButton(t, w.Content(), "Production")
+	tapButton(t, w.Content(), "Live")
 	stored := tokenPath
 	if remember {
 		waitButton("Sign in")
@@ -833,15 +833,15 @@ func TestPerRealmHeaderStatusProfileSwitchAndDialog(t *testing.T) {
 			return found
 		})
 	}
-	// Production aggregates both live realms (Live open + Fresh offline -> 1/2 online).
-	waitForHeader("1/2 online · Production")
+	// Live aggregates both live realms (Live open + Fresh offline -> 1/2 online).
+	waitForHeader("1/2 online · Live")
 
 	// Switching to PTR shows PTR's exact realm state.
 	tapButton(t, w.Content(), "PTR")
 	waitForHeader("Staff only · PTR")
 
-	tapButton(t, w.Content(), "Production")
-	waitForHeader("1/2 online · Production")
+	tapButton(t, w.Content(), "Live")
+	waitForHeader("1/2 online · Live")
 
 	// Clicking the header status opens the Server status breakdown dialog.
 	tapTarget, ok := findControl(w.Content(), func(*statusTapTarget) bool { return true })
@@ -856,12 +856,12 @@ func TestPerRealmHeaderStatusProfileSwitchAndDialog(t *testing.T) {
 		}
 	}
 
-	// When both live realms are open, Production shows Online.
+	// When both live realms are open, Live shows Online.
 	api.mu.Lock()
 	api.realmStatus.Realms[2].State = "open"
 	api.mu.Unlock()
 	tapButton(t, overlay, "Refresh")
-	waitForHeader("Online · Production")
+	waitForHeader("Online · Live")
 
 	// Refreshing when auth goes offline updates both the header and open dialog.
 	api.mu.Lock()

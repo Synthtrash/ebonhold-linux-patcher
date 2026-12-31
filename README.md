@@ -27,7 +27,7 @@ Optional: check the archive with `sha256sum -c` followed by the name of its matc
 
 ## First setup
 
-1. Open **Setup**. If you need the game files, choose **I need to install it**. If you already have Ebonhold, let the launcher look for it, or choose `Wow.exe` or the folder containing it and `Data/`. Live realms (Legacy and Fresh) share one **Production** folder and switch realms in-game; keep **PTR** in its own separate folder.
+1. Open **Setup**. If you need the game files, choose **I need to install it**. If you already have Ebonhold, let the launcher look for it, or choose `Wow.exe` or the folder containing it and `Data/`. Live realms (Legacy and Fresh) share one **Live** folder and switch realms in-game; keep **PTR** in its own separate folder.
 2. Under **How to launch**, choose the app you already use. Pick your existing Bottles bottle or a matching Steam or Lutris shortcut. If there is one matching shortcut, the launcher suggests it. Use **Advanced** only if you need to enter an ID. If you only want the updater, choose **Start the game myself**.
 3. On **Next steps**, use **Test launch** to see whether the game opens without a launcher update. Then use **Play** on Home. If you chose **Start the game myself**, update here and start the game from your usual app.
 

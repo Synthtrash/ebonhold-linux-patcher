@@ -54,7 +54,7 @@ func ApplyGameCVars(root, input string) (bool, error) {
 		}
 		key := strings.ToLower(name)
 		switch key {
-		case "locale", "realmlist", "realmlistbn", "patchlist", "realmname", "portal", "accountname", "accountlist", "accounttype":
+		case "locale", "realmlist", "realmlistbn", "patchlist", "realmname", "portal", "accountname", "accountlist", "accounttype", "shanthryst":
 			return false, fmt.Errorf("line %d: do not set realm, language, or sign-in values here", lineNumber)
 		}
 		if seen[key] {

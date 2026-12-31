@@ -32,8 +32,25 @@ type addonRecord struct {
 	Folders   []string `json:"folders"`
 }
 
+type githubAddonRecord struct {
+	Name      string   `json:"name"`
+	Repo      string   `json:"repo"`
+	Version   string   `json:"version,omitempty"`
+	UpdatedAt string   `json:"updated_at,omitempty"`
+	Folders   []string `json:"folders"`
+}
+
+type importedAddonRecord struct {
+	Name       string   `json:"name"`
+	SourceFile string   `json:"source_file,omitempty"`
+	ImportedAt string   `json:"imported_at,omitempty"`
+	Folders    []string `json:"folders"`
+}
+
 type addonState struct {
-	Addons map[string]addonRecord `json:"addons"`
+	Addons         map[string]addonRecord         `json:"addons"`
+	GitHubAddons   map[string]githubAddonRecord   `json:"github_addons,omitempty"`
+	ImportedAddons map[string]importedAddonRecord `json:"imported_addons,omitempty"`
 }
 
 func NewAddonManager(api API, root string) *AddonManager {
@@ -151,7 +168,7 @@ func (m *AddonManager) Installed() ([]AddonStatus, error) {
 			return nil, errors.New("invalid addon state ID")
 		}
 		installed = append(installed, AddonStatus{
-			Addon: Addon{ID: id, Name: record.Name, UpdatedAt: record.UpdatedAt},
+			Addon: Addon{ID: id, Name: record.Name, UpdatedAt: record.UpdatedAt, Folders: append([]string(nil), record.Folders...)},
 			State: "INSTALLED",
 		})
 	}
@@ -159,6 +176,36 @@ func (m *AddonManager) Installed() ([]AddonStatus, error) {
 		return strings.ToLower(installed[i].Addon.Name) < strings.ToLower(installed[j].Addon.Name)
 	})
 	return installed, nil
+}
+
+// LocalAddonFolderCount returns the number of user add-on folders currently present
+// in Interface/AddOns (excluding Blizzard_* and ProjectEbonhold built-ins).
+func (m *AddonManager) LocalAddonFolderCount() int {
+	addonsDir, err := m.addonsDir(false)
+	if err != nil {
+		return 0
+	}
+	entries, err := os.ReadDir(addonsDir)
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || !safeFolder(name) {
+			continue
+		}
+		lower := strings.ToLower(name)
+		if strings.HasPrefix(lower, "blizzard_") || lower == "projectebonhold" {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(addonsDir, name))
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		count++
+	}
+	return count
 }
 
 func (m *AddonManager) Check(ctx context.Context, token string) ([]AddonStatus, error) {
@@ -186,6 +233,7 @@ func (m *AddonManager) Check(ctx context.Context, token string) ([]AddonStatus, 
 		status := AddonStatus{Addon: addon, State: "NOT INSTALLED"}
 		record, managed := state.Addons[strconv.FormatInt(addon.ID, 10)]
 		if managed {
+			status.Addon.Folders = append([]string(nil), record.Folders...)
 			if !m.managedAddonComplete(addonsDir, record) {
 				status.State = "UPDATE AVAILABLE"
 				status.Detail = "repair required"
@@ -206,6 +254,7 @@ func (m *AddonManager) Check(ctx context.Context, token string) ([]AddonStatus, 
 			}
 		}
 		if manualFolder != "" {
+			status.Addon.Folders = []string{manualFolder}
 			path := filepath.Join(addonsDir, manualFolder)
 			if hasFiles(path) {
 				remoteTime, parseErr := time.Parse(time.RFC3339Nano, addon.UpdatedAt)
@@ -280,7 +329,11 @@ func (m *AddonManager) statePath() string {
 }
 
 func (m *AddonManager) loadState() (addonState, error) {
-	state := addonState{Addons: make(map[string]addonRecord)}
+	state := addonState{
+		Addons:         make(map[string]addonRecord),
+		GitHubAddons:   make(map[string]githubAddonRecord),
+		ImportedAddons: make(map[string]importedAddonRecord),
+	}
 	path := m.statePath()
 	if info, err := os.Lstat(path); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
@@ -298,6 +351,12 @@ func (m *AddonManager) loadState() (addonState, error) {
 	}
 	if err := json.Unmarshal(data, &state); err != nil || state.Addons == nil {
 		return addonState{}, errors.New("invalid addon state")
+	}
+	if state.GitHubAddons == nil {
+		state.GitHubAddons = make(map[string]githubAddonRecord)
+	}
+	if state.ImportedAddons == nil {
+		state.ImportedAddons = make(map[string]importedAddonRecord)
 	}
 	return state, nil
 }
@@ -612,12 +671,24 @@ func appendUnique(folders []string, folder string) []string {
 }
 
 func cloneAddonState(state addonState) addonState {
-	copy := addonState{Addons: make(map[string]addonRecord, len(state.Addons))}
+	copied := addonState{
+		Addons:         make(map[string]addonRecord, len(state.Addons)),
+		GitHubAddons:   make(map[string]githubAddonRecord, len(state.GitHubAddons)),
+		ImportedAddons: make(map[string]importedAddonRecord, len(state.ImportedAddons)),
+	}
 	for id, record := range state.Addons {
 		record.Folders = append([]string(nil), record.Folders...)
-		copy.Addons[id] = record
+		copied.Addons[id] = record
 	}
-	return copy
+	for slug, record := range state.GitHubAddons {
+		record.Folders = append([]string(nil), record.Folders...)
+		copied.GitHubAddons[slug] = record
+	}
+	for slug, record := range state.ImportedAddons {
+		record.Folders = append([]string(nil), record.Folders...)
+		copied.ImportedAddons[slug] = record
+	}
+	return copied
 }
 
 func containsFolder(folders []string, want string) bool {
@@ -630,8 +701,32 @@ func containsFolder(folders []string, want string) bool {
 }
 
 func sharedFolder(state addonState, id int64, folder string) bool {
+	return sharedFolderExcluding(state, id, "", folder)
+}
+
+func sharedFolderExcluding(state addonState, id int64, slug, folder string) bool {
+	return sharedFolderExcludingAll(state, id, slug, "", folder)
+}
+
+func sharedFolderExcludingAll(state addonState, id int64, ghSlug, importSlug, folder string) bool {
 	for key, record := range state.Addons {
-		if key == strconv.FormatInt(id, 10) {
+		if id > 0 && key == strconv.FormatInt(id, 10) {
+			continue
+		}
+		if containsFolder(record.Folders, folder) {
+			return true
+		}
+	}
+	for key, record := range state.GitHubAddons {
+		if ghSlug != "" && key == ghSlug {
+			continue
+		}
+		if containsFolder(record.Folders, folder) {
+			return true
+		}
+	}
+	for key, record := range state.ImportedAddons {
+		if importSlug != "" && key == importSlug {
 			continue
 		}
 		if containsFolder(record.Folders, folder) {
